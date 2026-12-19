@@ -9,6 +9,37 @@ The 1.1.0 notes are the difference between published `mayi-mcp@1.0.0` and this
 release. The published tarball is byte-for-byte `fc31732` ("Publish as mayi-mcp").
 How that commit was identified is in the 1.1.0 pull request.
 
+## [Unreleased]
+
+### Upgrading from 1.1.0
+
+- An option may-i does not know, or a stray argument before `--`, now
+  exits 1 before the server is spawned. 1.1.0 ignored it. A setup with
+  a mistyped option that happened to work will stop starting, and the
+  message names the nearest option.
+- The policy file is reloaded when it changes. `--no-watch` keeps the
+  1.1.0 behaviour of reading it once.
+- `--help` and `-h` after `--` are passed to the server. 1.1.0 printed
+  may-i's own help for them.
+
+### Added
+
+- Policy hot-reload. The file given to `--policy`, or the default
+  `./policy.yaml`, is checked every 500ms and re-read when it changes.
+  A file that fails to load leaves the previous rules in use and prints
+  the reason. Startup prints when the rules were loaded. A reload that
+  succeeds ends every session grant.
+- `--no-watch` turns reloading off.
+- `-v`, `--version`.
+- The approval prompt shows an edit as removed and added lines and a
+  long text argument as its size and first lines, with a count of
+  anything not shown. Control characters in a preview are escaped.
+  Small arguments are still one line of JSON.
+
+### Changed
+
+- Unknown options and stray arguments before `--` are startup errors.
+
 ## [1.1.0] - 2026-09-30
 
 ### Upgrading from 1.0.0

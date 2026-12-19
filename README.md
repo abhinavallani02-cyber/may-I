@@ -109,8 +109,8 @@ change anything.
 ## Usage
 
 ```
-mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] -- <command> [args...]
-mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
+mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--no-watch] -- <command> [args...]
+mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--no-watch] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
 ```
 
 Stdio is the default. Everything after `--` is the real MCP server to
@@ -175,7 +175,17 @@ Flags:
   `[redacted]`). If `NAME` is not an environment-variable name, or the
   variable is missing or empty, may-i exits before connecting. Requires
   `--upstream-url`.
+- `--no-watch` — do not reload the policy file while may-i is running.
+  See [Reloading the policy](#reloading-the-policy).
+- `-v`, `--version` — print the version and exit.
 - `-h`, `--help` — print usage and exit.
+
+An option may-i does not know is a startup error, and so is a stray
+argument before `--`. `--polcy strict.yaml` exits with
+`mayi: unknown option "--polcy". Did you mean --policy?` before the
+server is spawned. It used to be ignored, which started may-i on
+`./policy.yaml` or the built-in default instead of the file that was
+asked for. Options after `--` belong to the server and are not checked.
 
 `--rules` and `--policy` combine by concatenation, pack first. Flag
 order on the command line does not change that. First match still wins,
@@ -400,6 +410,76 @@ stack trace, and the child did not start. An empty `tool` matched only a
 tool named `""`. A falsy `path_prefix` skipped the path check and the
 rule matched on the tool name. A non-string `path_prefix` was passed to
 `startsWith`. A `sql` key was ignored. See CHANGELOG.md.
+
+### Reloading the policy
+
+may-i re-reads the policy file when it changes, without a restart. It
+checks the file every 500ms, so a save takes effect within about a
+second. Startup prints when the rules were loaded and whether the file
+is watched, and each reload prints a line to stderr:
+
+```
+[CONFIG] policy loaded: 4 rules at 2026-12-19T08:50:07.500Z, reloads when policy.yaml changes
+[CONFIG] policy reloaded: 5 rules from policy.yaml at 2026-12-19T08:52:41.120Z
+```
+
+A file that cannot be read, is not valid YAML, or has a rule that does
+not compile is not applied. The rules already in use stay in use, and
+the reason is printed:
+
+```
+[CONFIG] policy reload failed, still using the previous rules: policy.yaml rule 3 has unknown action "alow". Valid actions: allow, deny, ask.
+```
+
+The same broken file at startup still exits 1. Only the file given to
+`--policy` (or the default `./policy.yaml`) is watched. A `--rules`
+pack is read once, and so is the built-in default: creating
+`./policy.yaml` after may-i started on the built-in default needs a
+restart. A call already waiting on an `ask` keeps the decision it got.
+A reload that succeeds ends every session grant, so the next call under
+an `ask` rule asks again.
+
+Anything that can write the policy file can change the rules of a
+running may-i. That was already true across restarts. `--no-watch`
+turns reloading off, so the rules read at startup stay until may-i
+exits.
+
+## What the approval prompt shows
+
+Small arguments are printed as one line of JSON, as before. Two shapes
+get a preview instead, in both the `/dev/tty` prompt and the
+elicitation message:
+
+- An edit (`old_string`/`new_string`, `old_str`/`new_str`,
+  `oldText`/`newText`, `old_text`/`new_text`, at the top level or in a
+  list such as `edits`) is shown as removed and added lines.
+- Any other string argument longer than 120 characters or spanning
+  more than one line is shown as its size and its first 6 lines.
+
+```
+[ASK] id=7 tool=edit_file
+  args: {"path":"src/server.ts"}
+  edits[1 of 1]: -3 lines, 22 B  +4 lines, 46 B
+      (2 unchanged lines around it)
+    - const port = 3000;
+    + const port = 8080;
+    + const host = '0.0.0.0';
+Approve? (y/n/a, a = approve and remember for this session):
+```
+
+The preview is shorter than the arguments, and it says so wherever it
+cuts: at most 12 lines per side of an edit, 4 edits per list, 6 lines
+of a text argument and 160 characters per line, each followed by a
+count of what was not shown. Arguments that are not summarized are
+printed in full on the `args:` line. An edit that carries a field
+besides its old and new text is left as JSON. Control characters and
+bidirectional overrides in a preview are printed escaped (`\u001b`),
+in argument names as well as values, so text from the agent cannot
+repaint the terminal. A backslash is printed doubled, which keeps a
+real tab (`\t`) apart from the two characters `\\t`. An edit that changes
+line endings or the final newline says so, since the lines themselves
+would look the same. The audit log is
+not affected: `--audit-include-args` still records the full arguments.
 
 ## Session grants
 
