@@ -27,7 +27,8 @@ How that commit was identified is in the 1.1.0 pull request.
 - Policy hot-reload. The file given to `--policy`, or the default
   `./policy.yaml`, is checked every 500ms and re-read when it changes.
   A file that fails to load leaves the previous rules in use and prints
-  the reason. Startup prints when the rules were loaded.
+  the reason. Startup prints when the rules were loaded. A reload that
+  succeeds ends every session grant.
 - `--no-watch` turns reloading off.
 - `-v`, `--version`.
 - The approval prompt shows an edit as removed and added lines and a

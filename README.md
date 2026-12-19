@@ -436,8 +436,8 @@ The same broken file at startup still exits 1. Only the file given to
 pack is read once, and so is the built-in default: creating
 `./policy.yaml` after may-i started on the built-in default needs a
 restart. A call already waiting on an `ask` keeps the decision it got.
-A session grant is tied to the rule's position and content, so editing
-that rule ends the grant.
+A reload that succeeds ends every session grant, so the next call under
+an `ask` rule asks again.
 
 Anything that can write the policy file can change the rules of a
 running may-i. That was already true across restarts. `--no-watch`
@@ -474,7 +474,11 @@ count of what was not shown. Arguments that are not summarized are
 printed in full on the `args:` line. An edit that carries a field
 besides its old and new text is left as JSON. Control characters and
 bidirectional overrides in a preview are printed escaped (`\u001b`),
-so text from the agent cannot repaint the terminal. The audit log is
+in argument names as well as values, so text from the agent cannot
+repaint the terminal. A backslash is printed doubled, which keeps a
+real tab (`\t`) apart from the two characters `\\t`. An edit that changes
+line endings or the final newline says so, since the lines themselves
+would look the same. The audit log is
 not affected: `--audit-include-args` still records the full arguments.
 
 ## Session grants

@@ -1355,9 +1355,15 @@ async function main() {
     // Polling, not fs.watch: editors save by writing a new file over
     // the old one, which a watch on the original inode stops seeing.
     const watcher = watchFile(policyFile, { interval: 500 }, (now, before) => {
-      if (now.mtimeMs === before.mtimeMs && now.size === before.size && now.ino === before.ino) return;
+      // ctime too: a chmod that makes the file readable again changes
+      // nothing else.
+      if (now.mtimeMs === before.mtimeMs && now.ctimeMs === before.ctimeMs && now.size === before.size && now.ino === before.ino) return;
       try {
         const count = applyPolicy();
+        // A grant is keyed on the rule's position and content. Editing
+        // a rule and then putting it back would bring an old approval
+        // back with it, so a reload ends every session grant.
+        sessionGrants.clear();
         console.error(`[CONFIG] policy reloaded: ${count} ${count === 1 ? "rule" : "rules"} from ${policySource} at ${new Date().toISOString()}`);
       } catch (err) {
         printPolicyError(err, "[CONFIG] policy reload failed, still using the previous rules: ");

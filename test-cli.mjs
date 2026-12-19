@@ -3,7 +3,7 @@
 // prompt shows a diff or a size instead of an argument dump.
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, renameSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, renameSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describeArgs } from "./prompt.mjs";
@@ -250,6 +250,54 @@ await check("control characters from the agent reach the terminal escaped", () =
     assert(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text), JSON.stringify(text));
     assert(text.includes("\\u001b[2K") && text.includes("\\u202e") && text.includes("\\u0007"), text);
   }
+});
+
+await check("argument names are escaped like values", () => {
+  const key = "content\u001b[2K\u202e";
+  for (const args of [{ [key]: "a\nb" }, { [key]: [{ oldText: "a", newText: "b" }] }, { [key]: 1, content: "a\nb" }]) {
+    const text = describeArgs(args).join("\n");
+    assert(!/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text), JSON.stringify(text));
+    assert(text.includes("\\u202e"), text);
+  }
+});
+
+await check("a change of line endings or of tab to backslash-t is visible", () => {
+  const crlf = describeArgs({ old_string: "a\r\nb\r\n", new_string: "a\nb\n" }).join("\n");
+  assert(crlf.includes("(line endings or the final newline change: CRLF, final newline -> LF, final newline)"), crlf);
+  assert(!crlf.includes("identical"), crlf);
+  const final = describeArgs({ old_string: "a", new_string: "a\n" }).join("\n");
+  assert(final.includes("no line breaks, no final newline -> LF, final newline") && !final.includes("identical"), final);
+  const same = describeArgs({ old_string: "a\nb", new_string: "a\nb" }).join("\n");
+  assert(same.includes("(old and new text are identical)") && !same.includes("line endings"), same);
+  const tab = describeArgs({ old_string: "a\tb", new_string: "a\\tb" }).join("\n");
+  assert(tab.includes("    - a\\tb") && tab.includes("    + a\\\\tb"), tab);
+});
+
+await check("a reload ends session grants, and a chmod that restores access is picked up", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mayi-cli-"));
+  const file = join(dir, "policy.yaml");
+  const ASK = "rules:\n  - tool: write_file\n    action: ask\n";
+  writeFileSync(file, ASK);
+  // /dev/tty is not available here, so an ask that reaches a human is
+  // a deny. Only a grant can let the call through.
+  const proxy = startProxy(dir);
+  try {
+    await waitFor(proxy.err, "[CONFIG] policy loaded:");
+    if (process.getuid && process.getuid() !== 0) {
+      let seen = proxy.err().length;
+      chmodSync(file, 0o000);
+      await waitFor(() => proxy.err().slice(seen), "policy reload failed, still using the previous rules: ");
+      seen = proxy.err().length;
+      chmodSync(file, 0o644);
+      await waitFor(() => proxy.err().slice(seen), "[CONFIG] policy reloaded: 1 rule from ");
+    }
+  } finally {
+    proxy.proc.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const source = readFileSync("mayi.mjs", "utf8");
+  const reload = source.slice(source.indexOf("const watcher = watchFile("), source.indexOf("watcher.unref()"));
+  assert(/applyPolicy\(\);[\s\S]*sessionGrants\.clear\(\);/.test(reload), "reload does not clear session grants");
 });
 
 await check("the terminal prompt uses the preview and keeps the y/n/a choices", () => {
