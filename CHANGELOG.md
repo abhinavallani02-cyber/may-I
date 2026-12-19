@@ -9,17 +9,7 @@ The 1.1.0 notes are the difference between published `mayi-mcp@1.0.0` and this
 release. The published tarball is byte-for-byte `fc31732` ("Publish as mayi-mcp").
 How that commit was identified is in the 1.1.0 pull request.
 
-## [Unreleased]
-
-### Added
-
-- `--dashboard` serves a local approval page. Calls under an `ask`
-  rule wait there with their diff or size preview and Approve, Approve
-  and remember, and Deny buttons, next to a live list of decisions and
-  the rules in use. It listens on 127.0.0.1 only and needs the token in
-  the link printed at startup. No answer in 30 seconds still denies.
-  The page opens in a browser at startup. `--dashboard-port` picks the
-  port and `--dashboard-no-open` stops may-i from opening a browser.
+## [1.2.0] - 2026-12-19
 
 ### Upgrading from 1.1.0
 
@@ -34,6 +24,13 @@ How that commit was identified is in the 1.1.0 pull request.
 
 ### Added
 
+- `--dashboard` serves a local approval page. Calls under an `ask`
+  rule wait there with their diff or size preview and Approve, Approve
+  and remember, and Deny buttons, next to a live list of decisions and
+  the rules in use. It listens on 127.0.0.1 only and needs the token in
+  the link printed at startup. No answer in 30 seconds still denies.
+  The page opens in a browser at startup. `--dashboard-port` picks the
+  port and `--dashboard-no-open` stops may-i from opening a browser.
 - Policy hot-reload. The file given to `--policy`, or the default
   `./policy.yaml`, is checked every 500ms and re-read when it changes.
   A file that fails to load leaves the previous rules in use and prints
