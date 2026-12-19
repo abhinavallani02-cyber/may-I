@@ -1,11 +1,13 @@
 // Sends five real tool calls through may-i so you can try the dashboard.
 // Run from the may-I folder:  node try-dashboard.mjs
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const box = resolve("dashboard-demo");
+// Start clean, so the result at the end is from this run only.
+rmSync(box, { recursive: true, force: true });
 mkdirSync(box, { recursive: true });
 const file = join(box, "server.ts");
 writeFileSync(file, "import http from 'node:http';\n\nconst port = 3000;\nconst server = http.createServer();\nserver.listen(port);\n");
