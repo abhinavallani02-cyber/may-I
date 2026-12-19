@@ -4,3 +4,4 @@ audit-*.jsonl
 sandbox
 .DS_Store
 .mcp.json
+dashboard-demo/
