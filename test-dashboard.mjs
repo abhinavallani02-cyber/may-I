@@ -263,24 +263,31 @@ await check("a page that opens late gets the waiting asks, the decisions, and th
   }
 });
 
-await check("the browser is opened for a waiting ask only when no page is listening", async () => {
+await check("the browser is opened at startup, and again for a waiting ask only when no page is listening", async () => {
   const opened = [];
-  const dash = await start({ open: (url) => opened.push(url) });
+  let clock = 0;
+  const dash = await start({ open: (url) => opened.push(url), now: () => clock });
   try {
+    assert(opened.length === 1 && opened[0] === dash.url, "not opened at startup: " + JSON.stringify(opened));
     await dash.ask(1, "t", {}, { timeoutMs: 30 });
-    assert(opened.length === 1 && opened[0] === dash.url, JSON.stringify(opened));
+    assert(opened.length === 1, "opened a second tab within ten seconds of startup");
+    clock = 20000;
     await dash.ask(2, "t", {}, { timeoutMs: 30 });
-    assert(opened.length === 1, "opened a second tab within ten seconds");
+    assert(opened.length === 2 && opened[1] === dash.url, JSON.stringify(opened));
+    await dash.ask(3, "t", {}, { timeoutMs: 30 });
+    assert(opened.length === 2, "opened another tab within ten seconds");
   } finally {
     await dash.close();
   }
   const quiet = [];
-  const dash2 = await start({ open: (url) => quiet.push(url) });
+  let clock2 = 0;
+  const dash2 = await start({ open: (url) => quiet.push(url), now: () => clock2 });
   const stream = listen(dash2);
   try {
     await stream.waitFor(() => true);
+    clock2 = 20000;
     await dash2.ask(1, "t", {}, { timeoutMs: 30 });
-    assert(quiet.length === 0, "opened a tab although a page was listening");
+    assert(quiet.length === 1, "opened a tab although a page was listening");
   } finally {
     stream.close();
     await dash2.close();
