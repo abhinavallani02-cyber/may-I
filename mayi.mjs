@@ -54,8 +54,8 @@ import {
 const HELP_TEXT = `mayi -- an MCP proxy that enforces allow/deny/ask policy on tool calls
 
 Usage:
-  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] -- <command> [args...]
-  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
+  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--dashboard] -- <command> [args...]
+  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--dashboard] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
 
 Stdio is the default: everything after -- is the MCP server to spawn.
 --upstream-url fronts a remote server instead. It cannot be combined

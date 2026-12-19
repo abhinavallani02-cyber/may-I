@@ -406,7 +406,7 @@ const SDK_MISSING_STDERR = "HTTP transport requires @modelcontextprotocol/sdk. I
 function stageWithoutSdk() {
   const dir = tempDir();
   mkdirSync(join(dir, "node_modules"));
-  for (const name of ["mayi.mjs", "upstream.mjs", "structural.mjs", "prompt.mjs"]) {
+  for (const name of ["mayi.mjs", "upstream.mjs", "structural.mjs", "prompt.mjs", "dashboard.mjs"]) {
     copyFileSync(fileURLToPath(new URL("./" + name, import.meta.url)), join(dir, name));
   }
   symlinkSync(
