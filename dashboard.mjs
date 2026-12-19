@@ -15,6 +15,9 @@
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describeArgs } from "./prompt.mjs";
 
 const MAX_EVENTS = 200;
@@ -30,11 +33,20 @@ function sameToken(given, token) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+// The link carries the token, and a command line is visible to other
+// users of the machine. So the opener is given a file only this user
+// can read, and that file sends the browser on to the link.
 function openInBrowser(url) {
-  const [command, args] = process.platform === "darwin" ? ["open", [url]]
-    : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
-    : ["xdg-open", [url]];
   try {
+    const dir = mkdtempSync(join(tmpdir(), "mayi-dashboard-"));
+    const page = join(dir, "open.html");
+    const target = JSON.stringify(url).replace(/</g, "\\u003c");
+    writeFileSync(page, `<!doctype html><meta charset="utf-8"><title>may-i</title><script>location.replace(${target})</script>\n`, { mode: 0o600 });
+    const cleanup = setTimeout(() => rmSync(dir, { recursive: true, force: true }), 15000);
+    cleanup.unref();
+    const [command, args] = process.platform === "darwin" ? ["open", [page]]
+      : process.platform === "win32" ? ["cmd", ["/c", "start", "", page]]
+      : ["xdg-open", [page]];
     const opener = spawn(command, args, { stdio: "ignore", detached: true });
     opener.on("error", () => {});
     opener.unref();
@@ -98,7 +110,12 @@ export async function startDashboard({
     if (host !== `127.0.0.1:${address.port}` && host !== `localhost:${address.port}`) {
       return refuse(res, 403, "may-i dashboard: unexpected Host header.\n");
     }
-    const url = new URL(req.url, `http://${host}`);
+    let url;
+    try {
+      url = new URL(req.url, `http://${host}`);
+    } catch {
+      return refuse(res, 400, "may-i dashboard: bad request.\n");
+    }
     const given = req.headers["x-mayi-token"] ?? url.searchParams.get("token");
     if (!sameToken(given, token)) {
       return refuse(res, 403, "may-i dashboard: missing or wrong token. Open the link may-i printed when it started.\n");

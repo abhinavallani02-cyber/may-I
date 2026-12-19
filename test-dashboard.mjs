@@ -135,6 +135,17 @@ await check("a request under another hostname is refused even with the token", a
   }
 });
 
+await check("a request line that is not a URL is refused and the dashboard keeps running", async () => {
+  const dash = await start();
+  try {
+    const res = await request(dash.port, { path: "//" });
+    assert(res.status === 400, `// -> ${res.status}`);
+    assert((await request(dash.port, { path: `/?token=${dash.token}` })).status === 200, "dashboard stopped answering");
+  } finally {
+    await dash.close();
+  }
+});
+
 await check("the page is served with a policy that allows no outside content", async () => {
   const dash = await start();
   try {
