@@ -202,6 +202,10 @@ export async function startDashboard({
   // The page must never keep may-i alive after its server is gone.
   server.unref();
   const url = `http://127.0.0.1:${address.port}/?token=${token}`;
+  if (open) {
+    lastOpenAt = now();
+    open(url);
+  }
 
   return {
     url,

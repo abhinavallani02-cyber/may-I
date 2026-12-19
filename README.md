@@ -515,8 +515,9 @@ Verdicts from the page are logged as `ask→approved(dashboard)`,
 
 With `--dashboard`, every ask goes to the page and nowhere else. The
 client's own prompt and the terminal are not used, so keep the page
-open. If a call is waiting and no page is open, may-i opens the link in
-your browser; `--dashboard-no-open` turns that off.
+open. may-i opens the link in your browser at startup, and again if a
+call is waiting and no page is open; `--dashboard-no-open` turns that
+off.
 
 The page listens on 127.0.0.1 only, refuses requests that arrive under
 another hostname, and needs the token in the link, which is new on
