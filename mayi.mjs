@@ -38,6 +38,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { parse as parseYaml } from "yaml";
 import { describeArgs } from "./prompt.mjs";
+import { startDashboard } from "./dashboard.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -53,8 +54,8 @@ import {
 const HELP_TEXT = `mayi -- an MCP proxy that enforces allow/deny/ask policy on tool calls
 
 Usage:
-  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] -- <command> [args...]
-  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
+  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--dashboard] -- <command> [args...]
+  mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--dashboard] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
 
 Stdio is the default: everything after -- is the MCP server to spawn.
 --upstream-url fronts a remote server instead. It cannot be combined
@@ -93,6 +94,14 @@ Options:
   --bearer-env <NAME>   Send Authorization: Bearer from environment
                          variable NAME. The value is never logged. Requires
                          --upstream-url. OAuth is not supported.
+  --dashboard           Serve a local approval page on 127.0.0.1 and send
+                         every ask there instead of to the client or the
+                         terminal. The link, with its access token, is
+                         printed at startup and opened in a browser
+                         when a call is waiting and no page is open.
+  --dashboard-port <n>  Port for --dashboard. Default 7421, or the next
+                         free port after it. 0 picks any free port.
+  --dashboard-no-open   Never open a browser; use the printed link.
   --no-watch            Do not reload the policy file when it changes.
                          By default an edited policy file is reloaded
                          without a restart; a file that fails to load
@@ -133,6 +142,9 @@ let grantTtlSeconds = DEFAULT_GRANT_TTL_SECONDS;
 // and timestamps come from performance.now(). ttyAnswerOverride, when
 // set, skips opening /dev/tty but still runs the y/n/a classifier.
 let askHumanOverride = null;
+// Set by --dashboard (or configureForTest). When set, every ask goes
+// to the dashboard page and nowhere else.
+let dashboard = null;
 let ttyAnswerOverride = null;
 let clockOverride = null;
 
@@ -260,6 +272,9 @@ function redactValue(value, secrets) {
 
 function appendAudit(id, name, verdict, callArgs) {
   const entry = { timestamp: new Date().toISOString(), id, tool: name, verdict };
+  // The page gets the decision, never the arguments: only a call that
+  // is waiting on a human shows its arguments there.
+  if (dashboard) dashboard.record({ ...entry });
   if (auditIncludeArgs) entry.args = redactValue(callArgs, secretValues);
   appendFileSync(auditPath, JSON.stringify(entry) + "\n");
 }
@@ -819,6 +834,33 @@ let child = null;
 // Policy decision shared by stdio and HTTP. Does not forward and does
 // not write the audit line: the caller does, so a later upstream
 // failure can record a different verdict than a completed allow.
+// Only the exact approval string approves. A page that goes away, an
+// answer in a shape may-i does not expect, or a rejection all deny.
+async function askViaDashboard(id, name, args, matchedRule, blockedAllow) {
+  console.error(`[ASK] id=${id} tool=${name} waiting on the dashboard: ${dashboard.url}`);
+  let result;
+  try {
+    result = await dashboard.ask(id, name, redactValue(args, secretValues), {
+      timeoutMs: ASK_TIMEOUT_MS,
+      canRemember: grantsEnabled() && !blockedAllow,
+      rule: matchedRule,
+    });
+  } catch (err) {
+    console.error(`[ASK] id=${id} dashboard failed (${safeErrorText(err)}), defaulting to deny`);
+    return { outcome: "denied(dashboard-error)", remember: false };
+  }
+  const outcome = result && typeof result.outcome === "string" ? result.outcome : "denied(dashboard-error)";
+  if (outcome === "denied(dashboard-timeout)") {
+    console.error(`[ASK] id=${id} dashboard timed out after ${ASK_TIMEOUT_MS}ms, defaulting to deny`);
+  }
+  const approved = outcome === "approved(dashboard)";
+  return { outcome, remember: approved && result.remember === true && grantsEnabled() };
+}
+
+function dashboardRules() {
+  return compiledRules.map((rule) => ({ label: ruleLabel(rule), action: rule.action }));
+}
+
 async function adjudicateToolCall(id, name, args) {
   let { action, matchedRule, blockedAllow, rule } = decide(name, args);
   // decide() skips allows after a structural block. If that invariant
@@ -849,10 +891,12 @@ async function adjudicateToolCall(id, name, args) {
       // and every error shape stays a deny. remember is a separate
       // flag: the creating call is still an approval, and only later
       // calls log ask→granted(session).
-      const { outcome, remember } = (elicitationSupport.form || elicitationSupport.url)
-        ? await askViaElicitation(id, name, args)
-        : outcomeFromHuman(await askHuman(id, name, args), { fallback: false });
-      const approved = outcome === "approved" || outcome === "approved(tty-fallback)";
+      const { outcome, remember } = dashboard
+        ? await askViaDashboard(id, name, args, matchedRule, blockedAllow)
+        : (elicitationSupport.form || elicitationSupport.url)
+          ? await askViaElicitation(id, name, args)
+          : outcomeFromHuman(await askHuman(id, name, args), { fallback: false });
+      const approved = outcome === "approved" || outcome === "approved(tty-fallback)" || outcome === "approved(dashboard)";
       decision = approved ? "allow" : "deny";
       verdictLabel = `ask→${outcome}`;
       if (approved && remember && !blockedAllow) rememberSessionGrant(name, rule, matchedRule);
@@ -1191,8 +1235,8 @@ async function runUpstream(upstream, http) {
   }
 }
 
-const VALUE_FLAGS = ["--rules", "--policy", "--audit", "--elicit-autodecline-ms", "--grant-ttl", "--upstream-url", "--transport", "--bearer-env"];
-const SWITCH_FLAGS = ["--audit-include-args", "--no-watch", "--help", "-h", "--version", "-v"];
+const VALUE_FLAGS = ["--dashboard-port", "--rules", "--policy", "--audit", "--elicit-autodecline-ms", "--grant-ttl", "--upstream-url", "--transport", "--bearer-env"];
+const SWITCH_FLAGS = ["--dashboard", "--dashboard-no-open", "--audit-include-args", "--no-watch", "--help", "-h", "--version", "-v"];
 
 function readVersion() {
   const manifest = join(dirname(fileURLToPath(import.meta.url)), "package.json");
@@ -1364,6 +1408,7 @@ async function main() {
         // a rule and then putting it back would bring an old approval
         // back with it, so a reload ends every session grant.
         sessionGrants.clear();
+        if (dashboard) dashboard.rulesChanged();
         console.error(`[CONFIG] policy reloaded: ${count} ${count === 1 ? "rule" : "rules"} from ${policySource} at ${new Date().toISOString()}`);
       } catch (err) {
         printPolicyError(err, "[CONFIG] policy reload failed, still using the previous rules: ");
@@ -1374,6 +1419,35 @@ async function main() {
   console.error(`[CONFIG] audit mode: ${auditIncludeArgs ? "decisions + args" : "decisions only"}`);
   console.error(`[CONFIG] elicit auto-decline: ${elicitAutoDeclineMs === 0 ? "off" : elicitAutoDeclineMs + "ms"}`);
   console.error(`[CONFIG] session grants: ${grantsEnabled() ? grantTtlSeconds + "s" : "off"}`);
+
+  const dashboardPortRaw = readFlag(beforeSep, "--dashboard-port");
+  const wantsDashboard = beforeSep.includes("--dashboard");
+  if (!wantsDashboard && (dashboardPortRaw !== null || beforeSep.includes("--dashboard-no-open"))) {
+    console.error("mayi: --dashboard-port and --dashboard-no-open require --dashboard");
+    process.exit(1);
+  }
+  if (wantsDashboard) {
+    const port = dashboardPortRaw === null ? null : parseNonNegativeInt(dashboardPortRaw, "--dashboard-port");
+    if (port !== null && port > 65535) {
+      console.error(`mayi: --dashboard-port must be 0-65535, got ${port}`);
+      process.exit(1);
+    }
+    // Started before the server is spawned or the upstream is dialed:
+    // if the page cannot be served, no call is ever left waiting on it.
+    try {
+      dashboard = await startDashboard({
+        port,
+        getRules: dashboardRules,
+        info: { target: upstream ? new URL(upstream.url).origin : commandArgs.join(" "), audit: auditPath, version: readVersion() },
+        ...(beforeSep.includes("--dashboard-no-open") ? { open: null } : {}),
+      });
+    } catch (err) {
+      console.error(`mayi: could not start the dashboard: ${err && err.code === "EADDRINUSE" ? `port ${port} is in use` : safeErrorText(err)}`);
+      process.exit(1);
+    }
+    console.error(`[CONFIG] dashboard: ${dashboard.url}`);
+    console.error("[CONFIG] dashboard: every ask waits there. Anyone with this link can approve calls; it works only on this machine.");
+  }
 
   if (upstream) {
     await runUpstream(upstream, http);
@@ -1456,7 +1530,9 @@ export function configureForTest({
   ttyAnswer = null,
   now = null,
   resetGrants = true,
+  dashboard: dashboardForTest = null,
 }) {
+  dashboard = dashboardForTest;
   policy = { rules };
   const places = Array.isArray(rulePlaces) ? rulePlaces : [];
   compileRules(rules.map((rule, index) => ({

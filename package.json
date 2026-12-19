@@ -10,6 +10,7 @@
     "mayi.mjs",
     "structural.mjs",
     "prompt.mjs",
+    "dashboard.mjs",
     "upstream.mjs",
     "rules",
     "policy.yaml",
@@ -18,7 +19,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test-elicit-fallback.mjs && node test-grants.mjs && node test-structural.mjs && node test-rules.mjs && node test-http.mjs && node test-cli.mjs"
+    "test": "node test-elicit-fallback.mjs && node test-grants.mjs && node test-structural.mjs && node test-rules.mjs && node test-http.mjs && node test-cli.mjs && node test-dashboard.mjs"
   },
   "keywords": [
     "mcp",

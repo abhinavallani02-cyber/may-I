@@ -11,6 +11,16 @@ How that commit was identified is in the 1.1.0 pull request.
 
 ## [Unreleased]
 
+### Added
+
+- `--dashboard` serves a local approval page. Calls under an `ask`
+  rule wait there with their diff or size preview and Approve, Approve
+  and remember, and Deny buttons, next to a live list of decisions and
+  the rules in use. It listens on 127.0.0.1 only and needs the token in
+  the link printed at startup. No answer in 30 seconds still denies.
+  `--dashboard-port` picks the port and `--dashboard-no-open` stops
+  may-i from opening a browser.
+
 ### Upgrading from 1.1.0
 
 - An option may-i does not know, or a stray argument before `--`, now

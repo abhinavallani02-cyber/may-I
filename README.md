@@ -109,8 +109,8 @@ change anything.
 ## Usage
 
 ```
-mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--no-watch] -- <command> [args...]
-mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--no-watch] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
+mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--no-watch] [--dashboard] -- <command> [args...]
+mayi [--rules <pack>] [--policy <file>] [--audit <file>] [--audit-include-args] [--elicit-autodecline-ms <n>] [--grant-ttl <seconds>] [--no-watch] [--dashboard] --upstream-url <url> [--transport http|sse] [--bearer-env <NAME>]
 ```
 
 Stdio is the default. Everything after `--` is the real MCP server to
@@ -176,6 +176,7 @@ Flags:
   variable is missing or empty, may-i exits before connecting. Requires
   `--upstream-url`.
 - `--no-watch` — do not reload the policy file while may-i is running.
+- `--dashboard` — approve calls from a local page instead of the terminal. See [Dashboard](#dashboard). `--dashboard-port <n>` and `--dashboard-no-open` go with it.
   See [Reloading the policy](#reloading-the-policy).
 - `-v`, `--version` — print the version and exit.
 - `-h`, `--help` — print usage and exit.
@@ -480,6 +481,51 @@ real tab (`\t`) apart from the two characters `\\t`. An edit that changes
 line endings or the final newline says so, since the lines themselves
 would look the same. The audit log is
 not affected: `--audit-include-args` still records the full arguments.
+
+## Dashboard
+
+`--dashboard` moves approvals out of the terminal and the client's
+prompt and into a page in your browser:
+
+```bash
+npx mayi-mcp --dashboard --policy policy.yaml -- npx -y @modelcontextprotocol/server-filesystem .
+```
+
+At startup may-i prints the link:
+
+```text
+[CONFIG] dashboard: http://127.0.0.1:7421/?token=…
+```
+
+The page shows:
+
+- **Waiting for you.** Each call under an `ask` rule, with the same
+  diff or size preview as the prompt, the rule it matched, the time
+  left, and Approve, Approve and remember, and Deny buttons. The full
+  arguments are one click away.
+- **Decisions.** Every allow, deny and ask since may-i started, as it
+  happens. Tool name, rule and verdict only, never arguments.
+- **Rules in use.** The loaded rules in order. It updates when the
+  policy file reloads.
+
+What stays the same: no answer within 30 seconds denies, a rule's
+structural checks still apply, and `audit.jsonl` is still the record.
+Verdicts from the page are logged as `ask→approved(dashboard)`,
+`ask→denied(dashboard)` and `ask→denied(dashboard-timeout)`.
+
+With `--dashboard`, every ask goes to the page and nowhere else. The
+client's own prompt and the terminal are not used, so keep the page
+open. If a call is waiting and no page is open, may-i opens the link in
+your browser; `--dashboard-no-open` turns that off.
+
+The page listens on 127.0.0.1 only, refuses requests that arrive under
+another hostname, and needs the token in the link, which is new on
+every start. Anyone who has the link can approve calls, so treat it
+like a password. The link is printed to may-i's stderr: do not give the
+agent a tool that can read that output.
+
+`--dashboard-port <n>` sets the port. The default is 7421, or the next
+free port up to 7440. `0` picks any free port.
 
 ## Session grants
 
