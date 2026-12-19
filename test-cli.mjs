@@ -269,6 +269,8 @@ await check("a change of line endings or of tab to backslash-t is visible", () =
   assert(final.includes("no line breaks, no final newline -> LF, final newline") && !final.includes("identical"), final);
   const same = describeArgs({ old_string: "a\nb", new_string: "a\nb" }).join("\n");
   assert(same.includes("(old and new text are identical)") && !same.includes("line endings"), same);
+  const longer = describeArgs({ old_string: "a\nb", new_string: "a\nb\nc" }).join("\n");
+  assert(!longer.includes("line endings"), longer);
   const tab = describeArgs({ old_string: "a\tb", new_string: "a\\tb" }).join("\n");
   assert(tab.includes("    - a\\tb") && tab.includes("    + a\\\\tb"), tab);
 });

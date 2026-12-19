@@ -61,10 +61,6 @@ function sizeOf(text) {
   return `${lines} ${lines === 1 ? "line" : "lines"}, ${size}`;
 }
 
-function lineEndings(text) {
-  return (text.match(/\r\n|\n|\r/g) || []).join("");
-}
-
 function describeEndings(text) {
   const found = text.match(/\r\n|\n|\r/g) || [];
   const kinds = [];
@@ -93,7 +89,7 @@ function diffLines(oldText, newText) {
   const out = [];
   // Lines are compared without their endings, so a change that is only
   // CRLF to LF or a final newline would otherwise show as no change.
-  if (lineEndings(oldText) !== lineEndings(newText)) {
+  if (describeEndings(oldText) !== describeEndings(newText)) {
     out.push("      (line endings or the final newline change: " + describeEndings(oldText) + " -> " + describeEndings(newText) + ")");
   }
   if (head + tail > 0) out.push(`      (${head + tail} unchanged ${head + tail === 1 ? "line" : "lines"} around it)`);
