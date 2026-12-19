@@ -33,10 +33,11 @@
 // elicitation requests may-i itself originated. Those are addressed to
 // may-i, not the server, so they're consumed here and never forwarded.
 
-import { readFileSync, createReadStream, createWriteStream, appendFileSync, existsSync, realpathSync } from "node:fs";
+import { readFileSync, createReadStream, createWriteStream, appendFileSync, existsSync, realpathSync, watchFile } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { parse as parseYaml } from "yaml";
+import { describeArgs } from "./prompt.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -92,7 +93,14 @@ Options:
   --bearer-env <NAME>   Send Authorization: Bearer from environment
                          variable NAME. The value is never logged. Requires
                          --upstream-url. OAuth is not supported.
+  --no-watch            Do not reload the policy file when it changes.
+                         By default an edited policy file is reloaded
+                         without a restart; a file that fails to load
+                         leaves the previous rules in place.
+  -v, --version         Print the version and exit.
   -h, --help            Show this help and exit.
+
+An option may-i does not know is a startup error.
 
 Example:
   mayi --policy policy.yaml -- npx -y @modelcontextprotocol/server-filesystem /path/to/allow
@@ -170,26 +178,32 @@ let policy = BUILTIN_DEFAULT_POLICY;
 // Reads and parses a policy YAML file, exiting with a clear message
 // instead of a raw stack trace on malformed YAML or a missing/invalid
 // rules list -- the two ways a hand-edited policy file commonly breaks.
-function loadPolicyFile(path) {
+function readPolicyFile(path) {
   let raw;
   try {
     raw = readFileSync(path, "utf8");
   } catch (err) {
-    console.error(`mayi: couldn't read policy file ${path}: ${err.message}`);
-    process.exit(1);
+    throw new Error(`couldn't read policy file ${path}: ${err.message}`);
   }
   let parsed;
   try {
     parsed = parseYaml(raw);
   } catch (err) {
-    console.error(`mayi: policy file ${path} is not valid YAML: ${err.message}`);
-    process.exit(1);
+    throw new Error(`policy file ${path} is not valid YAML: ${err.message}`);
   }
   if (!parsed || !Array.isArray(parsed.rules)) {
-    console.error(`mayi: policy file ${path} must have a top-level "rules" list.`);
-    process.exit(1);
+    throw new Error(`policy file ${path} must have a top-level "rules" list.`);
   }
   return parsed;
+}
+
+function loadPolicyFile(path) {
+  try {
+    return readPolicyFile(path);
+  } catch (err) {
+    console.error(`mayi: ${err.message}`);
+    process.exit(1);
+  }
 }
 
 // Packs live next to this file, not in the process cwd, so `mayi
@@ -555,8 +569,8 @@ function askViaElicitation(callId, name, args) {
       params: {
         mode: "form",
         message: grantsEnabled()
-          ? `may-i: approve tool call ${name}(${JSON.stringify(args)})? You can approve just this call, or remember it for the rest of this may-i session.`
-          : `may-i: approve tool call ${name}(${JSON.stringify(args)})?`,
+          ? `${formatElicitQuestion(name, args)} You can approve just this call, or remember it for the rest of this may-i session.`
+          : formatElicitQuestion(name, args),
         requestedSchema: elicitationSchema(),
       },
     };
@@ -662,7 +676,15 @@ function formatTtyPrompt(id, name, args) {
   const choices = grantsEnabled()
     ? "y/n/a, a = approve and remember for this session"
     : "y/n";
-  return `[ASK] id=${id} tool=${name} args=${JSON.stringify(args)}. Approve? (${choices}): `;
+  const preview = describeArgs(args);
+  if (!preview) return `[ASK] id=${id} tool=${name} args=${JSON.stringify(args)}. Approve? (${choices}): `;
+  return `[ASK] id=${id} tool=${name}\n${preview.join("\n")}\nApprove? (${choices}): `;
+}
+
+function formatElicitQuestion(name, args) {
+  const preview = describeArgs(args);
+  if (!preview) return `may-i: approve tool call ${name}(${JSON.stringify(args)})?`;
+  return `may-i: approve tool call ${name}?\n${preview.join("\n")}\n`;
 }
 
 // y approves once. a approves and remembers, and only when grants are
@@ -1169,17 +1191,72 @@ async function runUpstream(upstream, http) {
   }
 }
 
+const VALUE_FLAGS = ["--rules", "--policy", "--audit", "--elicit-autodecline-ms", "--grant-ttl", "--upstream-url", "--transport", "--bearer-env"];
+const SWITCH_FLAGS = ["--audit-include-args", "--no-watch", "--help", "-h", "--version", "-v"];
+
+function readVersion() {
+  const manifest = join(dirname(fileURLToPath(import.meta.url)), "package.json");
+  return JSON.parse(readFileSync(manifest, "utf8")).version;
+}
+
+function editDistance(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[b.length];
+}
+
+// A mistyped option used to be ignored. `--polcy strict.yaml` started
+// may-i on ./policy.yaml or the built-in default with no word about
+// it, which can be a looser policy than the one that was asked for.
+// Anything may-i does not recognize before "--" now stops startup.
+function rejectUnknownOptions(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (VALUE_FLAGS.includes(arg)) {
+      i++;
+      continue;
+    }
+    if (SWITCH_FLAGS.includes(arg)) continue;
+    if (!arg.startsWith("-")) {
+      console.error(`mayi: unexpected argument ${JSON.stringify(arg)}. The server command goes after "--".`);
+      process.exit(1);
+    }
+    const name = arg.split("=")[0];
+    if (name !== arg && VALUE_FLAGS.includes(name)) {
+      console.error(`mayi: write ${name} and its value as two arguments: ${name} ${arg.slice(name.length + 1)}`);
+      process.exit(1);
+    }
+    const nearest = [...VALUE_FLAGS, ...SWITCH_FLAGS]
+      .map((flag) => ({ flag, distance: editDistance(name, flag) }))
+      .sort((x, y) => x.distance - y.distance)[0];
+    const hint = nearest.distance <= 2 ? ` Did you mean ${nearest.flag}?` : "";
+    console.error(`mayi: unknown option ${JSON.stringify(arg)}.${hint} Run mayi --help for the list.`);
+    process.exit(1);
+  }
+}
+
 // Wires stdio, spawns the real server, and stays alive. Not run when
 // this file is imported by the test suite -- see isDirectRun() below.
 async function main() {
-  if (process.argv.includes("--help") || process.argv.includes("-h")) {
-    console.log(HELP_TEXT);
-    process.exit(0);
-  }
-
   const sepIndex = process.argv.indexOf("--");
   const beforeSep = sepIndex === -1 ? process.argv.slice(2) : process.argv.slice(2, sepIndex);
   const commandArgs = sepIndex === -1 ? [] : process.argv.slice(sepIndex + 1);
+  // Only may-i's own options. A --help after "--" belongs to the server.
+  if (beforeSep.includes("--help") || beforeSep.includes("-h")) {
+    console.log(HELP_TEXT);
+    process.exit(0);
+  }
+  if (beforeSep.includes("--version") || beforeSep.includes("-v")) {
+    console.log(readVersion());
+    process.exit(0);
+  }
+  rejectUnknownOptions(beforeSep);
   const upstream = resolveUpstream(beforeSep, commandArgs);
   if (!upstream && (sepIndex === -1 || commandArgs.length === 0)) {
     console.error("mayi: no server command given -- everything after \"--\" is the command to run.");
@@ -1221,40 +1298,73 @@ async function main() {
   // ./policy.yaml: that file is only the fallback when neither flag
   // is present. An unknown pack exits in loadPack before the server
   // is spawned.
-  const located = [];
+  const packLocated = [];
   const sources = [];
   if (packName !== null) {
     const pack = loadPack(packName);
-    located.push(...locateRules(pack.policy.rules, `rules pack ${packName}`));
+    packLocated.push(...locateRules(pack.policy.rules, `rules pack ${packName}`));
     sources.push(`rules pack ${packName} (${pack.path})`);
   }
+  let policyFile = null;
   if (explicitPolicyPath) {
     if (!existsSync(explicitPolicyPath)) {
       console.error(`mayi: policy file not found: ${explicitPolicyPath}`);
       process.exit(1);
     }
-    located.push(...locateRules(loadPolicyFile(explicitPolicyPath).rules, explicitPolicyPath));
-    sources.push(explicitPolicyPath);
+    policyFile = explicitPolicyPath;
   } else if (packName === null && existsSync("policy.yaml")) {
-    located.push(...locateRules(loadPolicyFile("policy.yaml").rules, "policy.yaml"));
-    sources.push("policy.yaml");
-  } else if (packName === null) {
-    located.push(...locateRules(BUILTIN_DEFAULT_POLICY.rules, "built-in default"));
-    sources.push("built-in default (reads allowed, everything else asks)");
+    policyFile = "policy.yaml";
   }
-  policy = { rules: located.map((entry) => entry.rule) };
-  const policySource = sources.join(", then ");
-  try {
+  // Reads the policy file again and compiles pack + file as one list.
+  // Throws without touching the rules in use, so a reload that fails
+  // leaves the previous policy in place.
+  const applyPolicy = () => {
+    const located = [...packLocated];
+    if (policyFile !== null) {
+      located.push(...locateRules(readPolicyFile(policyFile).rules, policyFile));
+    } else if (packName === null) {
+      located.push(...locateRules(BUILTIN_DEFAULT_POLICY.rules, "built-in default"));
+    }
     compileRules(located);
-  } catch (err) {
+    policy = { rules: located.map((entry) => entry.rule) };
+    return located.length;
+  };
+  if (policyFile !== null) sources.push(policyFile);
+  else if (packName === null) sources.push("built-in default (reads allowed, everything else asks)");
+  const policySource = sources.join(", then ");
+  const printPolicyError = (err, prefix) => {
     const text = err && err.message ? String(err.message) : String(err);
     for (const line of text.split("\n")) {
-      if (line.length > 0) console.error(`mayi: ${line}`);
+      if (line.length > 0) console.error(`${prefix}${line}`);
     }
+  };
+  let ruleCount;
+  try {
+    ruleCount = applyPolicy();
+  } catch (err) {
+    printPolicyError(err, "mayi: ");
     process.exit(1);
   }
 
   console.error(`[CONFIG] policy: ${policySource}`);
+  const watching = policyFile !== null && !beforeSep.includes("--no-watch");
+  console.error(`[CONFIG] policy loaded: ${ruleCount} ${ruleCount === 1 ? "rule" : "rules"} at ${new Date().toISOString()}, ${
+    watching ? `reloads when ${policyFile} changes` : policyFile !== null ? "not reloaded until restart (--no-watch)" : "no policy file to watch"
+  }`);
+  if (watching) {
+    // Polling, not fs.watch: editors save by writing a new file over
+    // the old one, which a watch on the original inode stops seeing.
+    const watcher = watchFile(policyFile, { interval: 500 }, (now, before) => {
+      if (now.mtimeMs === before.mtimeMs && now.size === before.size && now.ino === before.ino) return;
+      try {
+        const count = applyPolicy();
+        console.error(`[CONFIG] policy reloaded: ${count} ${count === 1 ? "rule" : "rules"} from ${policySource} at ${new Date().toISOString()}`);
+      } catch (err) {
+        printPolicyError(err, "[CONFIG] policy reload failed, still using the previous rules: ");
+      }
+    });
+    watcher.unref();
+  }
   console.error(`[CONFIG] audit mode: ${auditIncludeArgs ? "decisions + args" : "decisions only"}`);
   console.error(`[CONFIG] elicit auto-decline: ${elicitAutoDeclineMs === 0 ? "off" : elicitAutoDeclineMs + "ms"}`);
   console.error(`[CONFIG] session grants: ${grantsEnabled() ? grantTtlSeconds + "s" : "off"}`);
