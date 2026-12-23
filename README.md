@@ -11,10 +11,12 @@ server. For each call it decides `allow`, `deny`, or `ask` — and `ask`
 pauses to prompt a human before letting the call through, either through
 the client's own UI (MCP elicitation) or, if the client doesn't support
 that, at the terminal running may-i.
-Everything else (initialization, tool listing, responses, notifications)
-passes through unmodified. The goal is that a human can put real limits on
-what an agent is allowed to do without needing to trust the agent, or the
-server, to enforce them itself.
+Everything else that is a single JSON-RPC object (initialization, tool
+listing, responses, notifications) passes through unmodified. A JSON-RPC
+batch is rejected rather than forwarded, so a `tools/call` cannot skip
+policy by riding inside an array. The goal is that a human can put real
+limits on what an agent is allowed to do without needing to trust the
+agent, or the server, to enforce them itself.
 
 ## Status
 
@@ -28,12 +30,14 @@ named type. There is no general condition language yet. It has not had a
 security review. Treat it as a working prototype, not a hardened boundary.
 
 **`ask` verdicts prefer MCP elicitation, with `/dev/tty` as fallback.** If
-the connected client declares the `elicitation` capability at
-`initialize`, may-i sends a real `elicitation/create` request toward it —
-the approval prompt is meant to render in the client's own UI, not a
-terminal. If the client doesn't declare that capability, may-i falls back
-to the original `/dev/tty` prompt, which only appears if a human is
-watching the actual terminal running `mayi.mjs`.
+the connected client declares form elicitation at `initialize` — including
+the backwards-compatible empty `"elicitation": {}` object — may-i sends a
+real `elicitation/create` request toward it. The approval prompt is meant
+to render in the client's own UI, not a terminal. A client that declares
+only URL elicitation is not sent a form prompt. If the client doesn't
+declare form elicitation, may-i falls back to the original `/dev/tty`
+prompt, which only appears if a human is watching the actual terminal
+running `mayi.mjs`.
 
 As of this writing, the elicitation path does not actually work end to
 end with Claude Code's VS Code extension — not because of anything on
@@ -377,6 +381,9 @@ The three actions:
   logging beyond the normal verdict line.
 - **`deny`** — the call never reaches the server. may-i sends a JSON-RPC
   error back to the client on the same request id instead.
+  A JSON-RPC batch is not unpacked: may-i rejects it and does not forward
+  any tool inside it. A JSON `null` or other non-object line is ignored
+  and does not stop the proxy.
 - **`ask`** — may-i prompts a human and waits up to 30 seconds. With
   elicitation support, the form asks whether to approve and, unless
   session grants are disabled, whether to remember that approval (see

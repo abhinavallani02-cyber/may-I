@@ -50,6 +50,22 @@ How that commit was identified is in the 1.1.0 pull request.
 
 - Unknown options and stray arguments before `--` are startup errors.
 
+### Fixed
+
+- A JSON-RPC batch is no longer forwarded on stdio. Each batched request
+  with an id gets a JSON-RPC error, and no tool inside the batch runs.
+  `--upstream-url` rejects a batch the same way.
+- A JSON `null` line no longer crashes may-i. Non-object JSON is ignored
+  and a later call is still checked.
+- Declaring `"elicitation": {}` at `initialize` is form mode, matching
+  MCP. may-i sends `elicitation/create` instead of treating the client
+  as unsupported.
+- A client that declares only URL elicitation is not sent a form prompt.
+  The ask falls back to `/dev/tty`, and denies if that prompt cannot run.
+- After an elicitation timeout, a late reply with that elicitation id is
+  consumed and not forwarded to the server. The timed-out call stays
+  denied.
+
 ## [1.1.0] - 2026-09-30
 
 ### Upgrading from 1.0.0

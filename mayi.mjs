@@ -460,7 +460,10 @@ function verdictWithBlockedAllow(verdict, blockedAllow) {
   return annotateVerdict(verdict, "blocked-allow");
 }
 
-const ASK_TIMEOUT_MS = 30000;
+const DEFAULT_ASK_TIMEOUT_MS = 30000;
+// Overridden only by configureForTest so a late elicitation reply can be
+// checked without waiting the real 30 seconds. The CLI never changes it.
+let askTimeoutMs = DEFAULT_ASK_TIMEOUT_MS;
 
 // Whether the connected client declared elicitation support, and in which
 // mode(s). Set once, from the client's own `initialize` request as it
@@ -473,10 +476,40 @@ let elicitationSupport = { form: false, url: false };
 
 function inspectInitialize(msg) {
   const capabilities = msg.params?.capabilities?.elicitation;
-  elicitationSupport = { form: !!capabilities?.form, url: !!capabilities?.url };
+  // MCP: a declared elicitation capability of {} is form mode. URL mode
+  // counts only when the client names it. may-i can send form prompts
+  // only, so url-only support is recorded and then not used for asks.
+  const declared = capabilities !== null && typeof capabilities === "object" && !Array.isArray(capabilities);
+  const url = !!(declared && capabilities.url);
+  const form = !!(declared && (capabilities.form || !capabilities.url));
+  elicitationSupport = { form, url };
   const supported = elicitationSupport.form || elicitationSupport.url;
   const modes = [elicitationSupport.form && "form", elicitationSupport.url && "url"].filter(Boolean).join("+");
   console.error(`[CONFIG] elicitation: ${supported ? `supported (${modes})` : "not supported"}`);
+}
+
+// JSON.parse can return null, an array, or a primitive. Those are not
+// JSON-RPC objects: reading .method on null throws, and an array is a
+// batch whose tools/call entries would otherwise skip policy.
+function isJsonRpcObject(msg) {
+  return msg !== null && typeof msg === "object" && !Array.isArray(msg);
+}
+
+function isMayiElicitId(id) {
+  return typeof id === "string" && /^mayi-elicit-[1-9]\d*$/.test(id);
+}
+
+const BATCH_REJECTED = { code: -32600, message: "mayi: JSON-RPC batches are not accepted" };
+
+function batchErrorReplies(batch) {
+  const replies = [];
+  for (const item of batch) {
+    if (isJsonRpcObject(item) && item.id !== undefined && item.id !== null) {
+      replies.push({ jsonrpc: "2.0", id: item.id, error: BATCH_REJECTED });
+    }
+  }
+  if (replies.length === 0) replies.push({ jsonrpc: "2.0", id: null, error: BATCH_REJECTED });
+  return replies;
 }
 
 // may-i's own outstanding requests toward the client -- elicitation/create
@@ -536,9 +569,9 @@ function askViaElicitation(callId, name, args) {
       if (settled) return;
       settled = true;
       pendingElicitations.delete(id);
-      console.error(`[ASK] id=${id} elicitation timed out after ${ASK_TIMEOUT_MS}ms, defaulting to deny`);
+      console.error(`[ASK] id=${id} elicitation timed out after ${askTimeoutMs}ms, defaulting to deny`);
       resolve({ outcome: "denied", remember: false });
-    }, ASK_TIMEOUT_MS);
+    }, askTimeoutMs);
 
     // Stamp the send with a monotonic clock at dispatch, before the
     // bytes go out, so the reply's elapsed time can't start late.
@@ -787,9 +820,9 @@ function promptOnce(id, name, args) {
     }
 
     const timer = setTimeout(() => {
-      console.error(`\n[ASK] id=${id} timed out after ${ASK_TIMEOUT_MS}ms, defaulting to deny`);
+      console.error(`\n[ASK] id=${id} timed out after ${askTimeoutMs}ms, defaulting to deny`);
       finish("denied");
-    }, ASK_TIMEOUT_MS);
+    }, askTimeoutMs);
 
     ttyIn = createReadStream("/dev/tty");
     ttyIn.on("error", onTtyError);
@@ -842,7 +875,7 @@ async function askViaDashboard(id, name, args, matchedRule, blockedAllow) {
   let result;
   try {
     result = await dashboard.ask(id, name, redactValue(args, secretValues), {
-      timeoutMs: ASK_TIMEOUT_MS,
+      timeoutMs: askTimeoutMs,
       canRemember: grantsEnabled() && !blockedAllow,
       rule: matchedRule,
     });
@@ -852,7 +885,7 @@ async function askViaDashboard(id, name, args, matchedRule, blockedAllow) {
   }
   const outcome = result && typeof result.outcome === "string" ? result.outcome : "denied(dashboard-error)";
   if (outcome === "denied(dashboard-timeout)") {
-    console.error(`[ASK] id=${id} dashboard timed out after ${ASK_TIMEOUT_MS}ms, defaulting to deny`);
+    console.error(`[ASK] id=${id} dashboard timed out after ${askTimeoutMs}ms, defaulting to deny`);
   }
   const approved = outcome === "approved(dashboard)";
   return { outcome, remember: approved && result.remember === true && grantsEnabled() };
@@ -894,7 +927,7 @@ async function adjudicateToolCall(id, name, args) {
       // calls log ask→granted(session).
       const { outcome, remember } = dashboard
         ? await askViaDashboard(id, name, args, matchedRule, blockedAllow)
-        : (elicitationSupport.form || elicitationSupport.url)
+        : elicitationSupport.form
           ? await askViaElicitation(id, name, args)
           : outcomeFromHuman(await askHuman(id, name, args), { fallback: false });
       const approved = outcome === "approved" || outcome === "approved(tty-fallback)" || outcome === "approved(dashboard)";
@@ -916,6 +949,17 @@ async function handleClientLine(line) {
     return;
   }
 
+  if (Array.isArray(msg)) {
+    // A batch is not inspected tool-by-tool. Forwarding it would let a
+    // denied or ask tools/call reach the child with no verdict.
+    for (const reply of batchErrorReplies(msg)) process.stdout.write(JSON.stringify(reply) + "\n");
+    return;
+  }
+  if (!isJsonRpcObject(msg)) {
+    console.error("mayi: ignoring a non-object JSON line from the client");
+    return;
+  }
+
   if (msg.method === "initialize") {
     inspectInitialize(msg);
     child.stdin.write(line + "\n");
@@ -927,8 +971,10 @@ async function handleClientLine(line) {
   // these are responses, not requests, and would otherwise just fall
   // through untouched to the child -- which must never see them, since
   // it never sent the matching request and has no id to match it to.
-  if (msg.method === undefined && msg.id !== undefined && pendingElicitations.has(msg.id)) {
-    handleElicitResponse(msg);
+  // Ids stay reserved after timeout or settle, so a late reply cannot
+  // be forwarded either.
+  if (msg.method === undefined && isMayiElicitId(msg.id)) {
+    if (pendingElicitations.has(msg.id)) handleElicitResponse(msg);
     return; // consumed -- not the server's traffic, never forwarded
   }
 
@@ -1136,6 +1182,15 @@ async function runUpstream(upstream, http) {
       return;
     }
 
+    if (Array.isArray(msg)) {
+      for (const reply of batchErrorReplies(msg)) writeClient(reply);
+      return;
+    }
+    if (!isJsonRpcObject(msg)) {
+      console.error("mayi: ignoring a non-object JSON line from the client");
+      return;
+    }
+
     if (msg.method === "initialize") {
       inspectInitialize(msg);
       writeClient({
@@ -1150,8 +1205,8 @@ async function runUpstream(upstream, http) {
       return;
     }
 
-    if (msg.method === undefined && msg.id !== undefined && pendingElicitations.has(msg.id)) {
-      handleElicitResponse(msg);
+    if (msg.method === undefined && isMayiElicitId(msg.id)) {
+      if (pendingElicitations.has(msg.id)) handleElicitResponse(msg);
       return;
     }
 
@@ -1532,8 +1587,10 @@ export function configureForTest({
   now = null,
   resetGrants = true,
   dashboard: dashboardForTest = null,
+  askTimeoutMs: askTimeout = DEFAULT_ASK_TIMEOUT_MS,
 }) {
   dashboard = dashboardForTest;
+  askTimeoutMs = askTimeout;
   policy = { rules };
   const places = Array.isArray(rulePlaces) ? rulePlaces : [];
   compileRules(rules.map((rule, index) => ({
