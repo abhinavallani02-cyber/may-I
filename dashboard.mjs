@@ -1,6 +1,6 @@
-// Local approval dashboard, started by --dashboard. One page on
-// 127.0.0.1: calls waiting on an ask, the decisions as they happen,
-// and the rules in use. Node built-ins only.
+// Local approval dashboard, started by --dashboard. A start page and
+// the approval page on 127.0.0.1: calls waiting on an ask, the
+// decisions as they happen, and the rules in use. Node built-ins only.
 //
 // The page can approve tool calls, so the agent being supervised must
 // not be able to use it. Three checks on every request:
@@ -105,6 +105,18 @@ export async function startDashboard({
 
   let address = null;
 
+  function sendPage(res, html, { formAction = "'none'" } = {}) {
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-frame-options": "DENY",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'`,
+    });
+    res.end(html);
+  }
+
   const server = createServer((req, res) => {
     const host = req.headers.host;
     if (host !== `127.0.0.1:${address.port}` && host !== `localhost:${address.port}`) {
@@ -117,20 +129,23 @@ export async function startDashboard({
       return refuse(res, 400, "may-i dashboard: bad request.\n");
     }
     const given = req.headers["x-mayi-token"] ?? url.searchParams.get("token");
-    if (!sameToken(given, token)) {
-      return refuse(res, 403, "may-i dashboard: missing or wrong token. Open the link may-i printed when it started.\n");
+    const authed = sameToken(given, token);
+    // The start page has no token and no call data. It is how a person
+    // opens the dashboard when the browser did not, without hunting
+    // for a long link. Approve and deny still need the token.
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/start") && !authed) {
+      return sendPage(res, START_PAGE, { formAction: "'self'" });
+    }
+    if (!authed) {
+      return refuse(res, 403, "may-i dashboard: missing or wrong token. Open the start page may-i printed, or the full link with the token.\n");
     }
 
     if (req.method === "GET" && url.pathname === "/") {
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
-        "x-frame-options": "DENY",
-        "x-content-type-options": "nosniff",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-      });
-      return res.end(PAGE);
+      return sendPage(res, PAGE);
+    }
+    if (req.method === "GET" && url.pathname === "/start") {
+      res.writeHead(302, { location: `/?token=${encodeURIComponent(token)}`, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+      return res.end();
     }
 
     if (req.method === "GET" && url.pathname === "/events") {
@@ -202,6 +217,7 @@ export async function startDashboard({
   // The page must never keep may-i alive after its server is gone.
   server.unref();
   const url = `http://127.0.0.1:${address.port}/?token=${token}`;
+  const startUrl = `http://127.0.0.1:${address.port}/`;
   if (open) {
     lastOpenAt = now();
     open(url);
@@ -209,6 +225,7 @@ export async function startDashboard({
 
   return {
     url,
+    startUrl,
     port: address.port,
     token,
 
@@ -282,104 +299,119 @@ const PAGE = String.raw`<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>may-i</title>
 <style>
-:root{--accent:#8fa0ff;--fg:#dddddd;--mut:#8a8a8a;--allow:#35dfb4;--deny:#ff5c6c;--ask:#f5b83d;--line:rgba(255,255,255,.13)}
+:root{--accent:#8fa0ff;--fg:#ececec;--mut:#9a9a9a;--allow:#35dfb4;--deny:#ff5c6c;--ask:#f5b83d;--line:rgba(255,255,255,.13);--mono:"SF Mono","Menlo","Consolas","Liberation Mono",ui-monospace,monospace}
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%}
-body{background:#000;color:var(--fg);font:13px/1.55 "SF Mono","Menlo","Consolas","Liberation Mono",monospace;
-  background-image:radial-gradient(60% 50% at 15% 0%,rgba(143,160,255,.16),transparent 70%),radial-gradient(50% 45% at 100% 100%,rgba(53,223,180,.07),transparent 70%);background-attachment:fixed}
-button{font:inherit;color:inherit;cursor:pointer}
-header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;padding:14px 28px;border-bottom:1px solid var(--line);
-  background:rgba(0,0,0,.72);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
-header svg{width:30px;height:30px;flex:none}
-.brand b{display:block;letter-spacing:.14em;font-size:14px;font-weight:500;color:#fff}
-.brand span{display:block;font-size:10px;letter-spacing:.16em;color:var(--mut);text-transform:uppercase}
+body{background:#07070b;color:var(--fg);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  background-image:radial-gradient(60% 50% at 15% 0%,rgba(143,160,255,.14),transparent 70%),radial-gradient(50% 45% at 100% 100%,rgba(53,223,180,.06),transparent 70%);background-attachment:fixed;overflow-x:hidden}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;padding:14px 24px;border-bottom:1px solid var(--line);
+  background:rgba(7,7,11,.82);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+header svg{width:28px;height:28px;flex:none}
+.brand b{display:block;letter-spacing:.08em;font-size:15px;font-weight:600;color:#fff}
+.brand span{display:block;font-size:12px;color:var(--mut)}
 .grow{flex:1}
-.pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.05);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);white-space:nowrap}
-.pill i{width:7px;height:7px;border-radius:50%;background:var(--mut)}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.05);font-size:12px;color:var(--mut);max-width:100%}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--mut);flex:none}
 .pill.live i{background:var(--allow);box-shadow:0 0 10px var(--allow)}
 .pill.down{color:var(--deny)}.pill.down i{background:var(--deny)}
-.pill b{color:#fff;font-weight:500}
-main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:22px;padding:24px 28px 40px;max-width:1500px;margin:0 auto}
-@media (max-width:980px){main{grid-template-columns:minmax(0,1fr)}header{flex-wrap:wrap;padding:12px 16px}main{padding:16px}}
-.glass{position:relative;border-radius:20px;border:1px solid var(--line);
-  background:linear-gradient(135deg,rgba(255,255,255,.10),rgba(255,255,255,.025) 42%,rgba(143,160,255,.05)),rgba(7,7,11,.62);
-  -webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 28px rgba(255,255,255,.035),0 24px 60px -24px rgba(0,0,0,.85)}
-section{padding:20px 22px;margin-bottom:22px;min-width:0}
-h2{margin:0 0 14px;font-size:11px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;color:var(--mut);display:flex;gap:10px;align-items:center}
-h2 em{font-style:normal;color:var(--accent)}
-h2 .n{margin-left:auto;color:#fff}
-.empty{padding:28px 6px;color:var(--mut);text-align:center}
-.empty b{display:block;color:var(--fg);font-weight:500;font-size:15px;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px}
-.ask{padding:18px 20px 16px;margin-bottom:14px;border-color:rgba(245,184,61,.45);overflow:hidden;animation:in .35s cubic-bezier(.2,.7,.2,1)}
+.pill b{color:#fff;font-weight:500;overflow-wrap:anywhere}
+main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:20px;padding:22px 24px 40px;max-width:1500px;margin:0 auto}
+.col-asks,.col-side{min-width:0}
+@media (max-width:980px){
+  header{flex-wrap:wrap;padding:12px 16px}
+  main{display:flex;flex-direction:column;padding:14px 14px 32px;gap:14px}
+  .col-asks,.col-side{display:contents}
+  #sec-pending{order:1}#sec-stats{order:2}#sec-feed{order:3}#sec-rules{order:4}
+}
+.glass{position:relative;border-radius:18px;border:1px solid var(--line);
+  background:linear-gradient(135deg,rgba(255,255,255,.08),rgba(255,255,255,.02) 42%,rgba(143,160,255,.04)),rgba(10,10,16,.78);
+  box-shadow:0 18px 40px -24px rgba(0,0,0,.8)}
+section{padding:18px 18px 16px;margin-bottom:16px;min-width:0}
+h2{margin:0 0 12px;font-size:13px;font-weight:600;letter-spacing:.02em;color:#fff;display:flex;gap:10px;align-items:center}
+h2 .n{margin-left:auto;color:var(--mut);font-weight:500}
+.empty{padding:22px 6px;color:var(--mut);text-align:center}
+.empty b{display:block;color:var(--fg);font-weight:600;font-size:16px;margin-bottom:6px}
+.ask{padding:16px 16px 14px;margin-bottom:12px;border-color:rgba(245,184,61,.45);overflow:hidden;animation:in .35s cubic-bezier(.2,.7,.2,1)}
 @keyframes in{from{opacity:0;transform:translateY(10px) scale(.99)}}
-.ask .bar{position:absolute;left:0;top:0;height:3px;width:100%;background:var(--ask);transform-origin:0 50%;box-shadow:0 0 16px var(--ask)}
-.ask .top{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
-.ask .tool{font-size:19px;color:#fff;letter-spacing:.02em;overflow-wrap:anywhere}
-.ask .left{margin-left:auto;color:var(--ask);font-variant-numeric:tabular-nums}
-.ask .meta{color:var(--mut);font-size:11px;margin:4px 0 12px;overflow-wrap:anywhere}
-pre{margin:0;padding:12px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.45);overflow:auto;max-height:340px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12.5px}
+.ask .bar{position:absolute;left:0;top:0;height:3px;width:100%;background:var(--ask);transform-origin:0 50%}
+.ask .top{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.ask .tool{font:600 18px/1.3 var(--mono);color:#fff;overflow-wrap:anywhere}
+.ask .left{margin-left:auto;color:var(--ask);font-variant-numeric:tabular-nums;font-size:13px}
+.ask .meta{color:var(--mut);font-size:13px;margin:6px 0 12px;overflow-wrap:anywhere}
+pre{margin:0;padding:12px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.45);overflow:auto;max-height:340px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--mono)}
 pre .del{color:var(--deny);background:rgba(255,92,108,.09);display:block}
 pre .add{color:var(--allow);background:rgba(53,223,180,.08);display:block}
 pre .dim{color:var(--mut)}
 details{margin-top:10px}
-summary{cursor:pointer;color:var(--mut);font-size:11px;letter-spacing:.1em;text-transform:uppercase}
+summary{cursor:pointer;color:var(--mut);font-size:13px}
 details pre{margin-top:8px}
 .acts{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
-.btn{padding:10px 20px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.06);letter-spacing:.1em;text-transform:uppercase;font-size:11.5px;transition:background .15s,border-color .15s,transform .1s}
+.btn{padding:10px 18px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.06);font-size:14px;font-weight:600;min-height:42px;transition:background .15s,border-color .15s,transform .1s}
 .btn:hover{background:rgba(255,255,255,.12)}.btn:active{transform:scale(.97)}
-.btn:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.btn.ok{background:var(--allow);border-color:var(--allow);color:#00140e;font-weight:600}
+.btn:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn.ok{background:var(--allow);border-color:var(--allow);color:#00140e}
 .btn.ok:hover{background:#5cf0c8}
 .btn.no{border-color:rgba(255,92,108,.55);color:var(--deny)}
 .btn.no:hover{background:rgba(255,92,108,.14)}
 .btn[disabled]{opacity:.45;cursor:default}
-.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:22px}
-.stat{padding:14px 16px}
-.stat b{display:block;font-size:26px;font-weight:500;color:#fff;font-variant-numeric:tabular-nums}
-.stat span{font-size:10px;letter-spacing:.16em;text-transform:uppercase}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.stat{padding:12px 14px}
+.stat b{display:block;font-size:24px;font-weight:600;color:#fff;font-variant-numeric:tabular-nums}
+.stat span{font-size:12px;color:var(--mut)}
 .c-allow{color:var(--allow)}.c-deny{color:var(--deny)}.c-ask{color:var(--ask)}
-.feed{max-height:460px;overflow:auto;margin:0 -8px}
-.row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;padding:7px 8px;border-radius:9px;align-items:baseline}
+.feed{max-height:460px;overflow:auto;margin:0 -6px}
+.row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;padding:8px 6px;border-radius:9px;align-items:start}
 .row:hover{background:rgba(255,255,255,.04)}
-.row time{color:var(--mut);font-variant-numeric:tabular-nums;font-size:11.5px}
-.row .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tag{font-size:10.5px;letter-spacing:.08em;padding:2px 9px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.row time{color:var(--mut);font-variant-numeric:tabular-nums;font-size:12px}
+.row .t{overflow-wrap:anywhere;font-family:var(--mono);font-size:13px}
+.tag{font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
 .rules .row{grid-template-columns:auto minmax(0,1fr) auto}
 .rules .i{color:var(--mut);font-variant-numeric:tabular-nums}
-.note{color:var(--mut);font-size:11px;margin-top:12px}
+.note{color:var(--mut);font-size:13px;margin-top:12px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (max-width:640px){
+  .ask .left{margin-left:0;width:100%}
+  .acts{flex-direction:column}
+  .btn{width:100%}
+  .row{grid-template-columns:minmax(0,1fr) auto}
+  .row time{grid-column:1/-1}
+  .rules .row{grid-template-columns:auto minmax(0,1fr)}
+  .rules .tag{grid-column:2;justify-self:start}
+  .pill{white-space:normal}
+}
 @media (prefers-reduced-motion:reduce){.ask{animation:none}.btn{transition:none}}
 </style>
 </head>
 <body>
 <header>
   <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5" fill="none" stroke="#fff" stroke-width="1.4"/><path d="M20 8.5 24.5 13 20 17.5 15.5 13z" fill="#fff"/><path d="M15.5 20h9v11h-9z" fill="#fff"/><path d="M11 31.5 15.5 24v7.5zM29 31.5 24.5 24v7.5z" fill="#fff"/></svg>
-  <div class="brand"><b>MAY-I</b><span>approval dashboard</span></div>
+  <div class="brand"><b>may-i</b><span>Approval dashboard</span></div>
   <div class="grow"></div>
   <span class="pill" id="target" hidden></span>
   <span class="pill" id="conn" role="status"><i></i><span>connecting</span></span>
 </header>
 <main>
-  <div>
-    <section class="glass" aria-labelledby="h-pending">
-      <h2 id="h-pending"><em>[01]</em> Waiting for you <span class="n" id="n-pending">0</span></h2>
+  <div class="col-asks">
+    <section class="glass" id="sec-pending" aria-labelledby="h-pending">
+      <h2 id="h-pending">Waiting for you <span class="n" id="n-pending">0</span></h2>
       <div id="pending" aria-live="polite"></div>
     </section>
-    <section class="glass rules" aria-labelledby="h-rules">
-      <h2 id="h-rules"><em>[03]</em> Rules in use <span class="n" id="n-rules">0</span></h2>
+    <section class="glass rules" id="sec-rules" aria-labelledby="h-rules">
+      <h2 id="h-rules">Rules in use <span class="n" id="n-rules">0</span></h2>
       <div id="rules"></div>
       <div class="note">Checked top to bottom. The first rule that matches decides. A call no rule matches asks.</div>
     </section>
   </div>
-  <div>
-    <div class="stats">
+  <div class="col-side">
+    <div class="stats" id="sec-stats">
       <div class="glass stat"><b id="s-allow">0</b><span class="c-allow">allowed</span></div>
       <div class="glass stat"><b id="s-deny">0</b><span class="c-deny">denied</span></div>
       <div class="glass stat"><b id="s-ask">0</b><span class="c-ask">asked</span></div>
     </div>
-    <section class="glass" aria-labelledby="h-feed">
-      <h2 id="h-feed"><em>[02]</em> Decisions <span class="n" id="n-feed">0</span></h2>
+    <section class="glass" id="sec-feed" aria-labelledby="h-feed">
+      <h2 id="h-feed">Decisions <span class="n" id="n-feed">0</span></h2>
       <div class="feed" id="feed"></div>
       <div class="note" id="feed-note"></div>
     </section>
@@ -479,7 +511,7 @@ function renderPending() {
   let empty = $("pending").querySelector(".empty");
   if (asks.size === 0 && !empty) {
     empty = el("div", "empty");
-    empty.append(el("b", "", "Nothing waiting"), document.createTextNode("Calls that need a human show up here. No answer in time is a deny."));
+    empty.append(el("b", "", "Nothing waiting"), document.createTextNode("Calls that need a person show up here. Approve or Deny on this page. No answer in time is a deny."));
     $("pending").append(empty);
   } else if (asks.size > 0 && empty) empty.remove();
   document.title = asks.size ? "(" + asks.size + ") may-i: approval needed" : "may-i";
@@ -587,6 +619,65 @@ renderPending();
 renderFeed();
 connect();
 requestAnimationFrame(tick);
+</script>
+</body>
+</html>`;
+
+const START_PAGE = String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>may-i: start here</title>
+<style>
+:root{--fg:#ececec;--mut:#9a9a9a;--allow:#35dfb4;--line:rgba(255,255,255,.13);--accent:#8fa0ff}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:#07070b;color:var(--fg);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  background-image:radial-gradient(60% 50% at 15% 0%,rgba(143,160,255,.14),transparent 70%);overflow-x:hidden}
+main{max-width:36rem;margin:0 auto;padding:28px 18px 48px}
+h1{margin:0 0 8px;font-size:28px;letter-spacing:-.02em}
+p{margin:0 0 14px;color:var(--mut)}
+.card{padding:20px 18px;border-radius:18px;border:1px solid var(--line);background:rgba(255,255,255,.04)}
+label{display:block;font-weight:600;margin:16px 0 8px}
+input{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:#000;color:var(--fg);min-height:46px}
+button{width:100%;margin-top:14px;padding:12px 16px;border:0;border-radius:12px;background:var(--allow);color:#00140e;font:inherit;font-weight:700;min-height:46px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.err{color:#ff5c6c;margin-top:12px}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;color:var(--fg)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Start here</h1>
+  <p>This is the local approval page for may-i. It only works on this computer.</p>
+  <div class="card">
+    <p>may-i tries to open the dashboard in a browser. If that did not happen, stay on this page and open the dashboard from here.</p>
+    <p>The dashboard needs the token from the link may-i printed when it started. The token is the text after <code>token=</code>. Anyone who has that link can approve tool calls, so keep it on this machine. The token is new every time may-i starts.</p>
+    <form id="open" action="/" method="get">
+      <label for="token">Token or full dashboard link</label>
+      <input id="token" name="token" autocomplete="off" spellcheck="false" inputmode="text" placeholder="Paste the token or the printed link">
+      <button type="submit">Open dashboard</button>
+    </form>
+    <p class="err" id="err" hidden>That token was not accepted. Paste the token from this may-i start.</p>
+  </div>
+</main>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+if (params.get("token")) document.getElementById("err").hidden = false;
+document.getElementById("open").addEventListener("submit", (event) => {
+  const input = document.getElementById("token");
+  let raw = input.value.trim();
+  try {
+    if (/^https?:\/\//i.test(raw) || raw.includes("token=")) {
+      const parsed = new URL(raw, location.origin);
+      raw = parsed.searchParams.get("token") || raw;
+    }
+  } catch {}
+  input.value = raw;
+  if (!raw) event.preventDefault();
+});
 </script>
 </body>
 </html>`;

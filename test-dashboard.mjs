@@ -92,7 +92,40 @@ await check("listens on 127.0.0.1 only and puts the token in the link", async ()
   const dash = await start();
   try {
     assert(dash.url === `http://127.0.0.1:${dash.port}/?token=${dash.token}`, dash.url);
+    assert(dash.startUrl === `http://127.0.0.1:${dash.port}/`, dash.startUrl);
     assert(/^[a-f0-9]{48}$/.test(dash.token), dash.token);
+  } finally {
+    await dash.close();
+  }
+});
+
+await check("the start page opens without a token and does not show calls or the token", async () => {
+  const dash = await start();
+  try {
+    const pending = dash.ask(1, "write_file", { path: "secret.txt", content: "do-not-leak" }, { timeoutMs: 2000, rule: "write_*" });
+    for (const path of ["/", "/start", "/?token=", `/?token=${"0".repeat(dash.token.length)}`, "/start?token=nope"]) {
+      const res = await request(dash.port, { path });
+      assert(res.status === 200, `${path} -> ${res.status}`);
+      assert((res.headers["content-type"] || "").includes("text/html"), path);
+      assert(res.body.includes("Start here"), path);
+      assert(res.body.includes("Open dashboard"), path);
+      assert(res.body.includes("token"), path);
+      assert(!res.body.includes(dash.token), `${path} leaked the token`);
+      assert(!res.body.includes("write_file") && !res.body.includes("secret.txt") && !res.body.includes("do-not-leak"), `${path} showed a waiting call`);
+      assert(res.body.includes("viewport"), path);
+    }
+    const dashPage = await request(dash.port, { path: `/?token=${dash.token}` });
+    assert(dashPage.status === 200 && dashPage.body.includes("Waiting for you") && dashPage.body.includes("Approve") && dashPage.body.includes("Deny"), "token link did not open the approval page");
+    assert(dashPage.body.includes("max-width:640px") || dashPage.body.includes("max-width: 640px"), "approval page has no narrow layout");
+    assert(dashPage.body.includes("overflow-wrap:anywhere"), "rule labels can still be clipped");
+    const stream = listen(dash);
+    try {
+      const ask = await stream.ask(1);
+      assert((await decide(dash, ask.askId, "deny")).status === 204, "deny from the page failed");
+      assert((await pending).outcome === "denied(dashboard)", "start-page check left the ask hanging");
+    } finally {
+      stream.close();
+    }
   } finally {
     await dash.close();
   }
@@ -102,8 +135,8 @@ await check("a request without the token, or with a wrong one, gets nothing", as
   const dash = await start();
   try {
     const wrong = "0".repeat(dash.token.length);
-    for (const path of ["/", "/events", `/?token=${wrong}`, `/events?token=${wrong}`, "/?token=", `/?token=${dash.token.slice(0, 10)}`]) {
-      const res = await request(dash.port, { path });
+    for (const path of ["/events", `/events?token=${wrong}`, "/events?token=", `/events?token=${dash.token.slice(0, 10)}`, `/decide?token=${wrong}`]) {
+      const res = await request(dash.port, { path, method: path.startsWith("/decide") ? "POST" : "GET" });
       assert(res.status === 403, `${path} -> ${res.status}`);
       assert(!res.body.includes(dash.token), `${path} leaked the token`);
     }
@@ -130,6 +163,8 @@ await check("a request under another hostname is refused even with the token", a
     }
     const ok = await request(dash.port, { path: `/?token=${dash.token}`, headers: { host: `localhost:${dash.port}` } });
     assert(ok.status === 200, `localhost -> ${ok.status}`);
+    const startHost = await request(dash.port, { path: "/", headers: { host: `evil.example:${dash.port}` } });
+    assert(startHost.status === 403, `start page under another host -> ${startHost.status}`);
   } finally {
     await dash.close();
   }
@@ -326,7 +361,11 @@ await check("through the CLI: approve forwards, deny blocks, remember skips the 
   const proxy = startProxy(dir);
   let stream;
   try {
+    const start = await proxy.waitErr((e) => (e.match(/\[CONFIG\] dashboard start: (http:\/\/127\.0\.0\.1:\d+\/)/) || [])[1]);
     const url = await proxy.waitErr((e) => (e.match(/\[CONFIG\] dashboard: (http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]+)/) || [])[1]);
+    assert(start === url.replace(/\?token=[a-f0-9]+$/, ""), `start ${start} does not match ${url}`);
+    const startPage = await request(Number(new URL(start).port), { path: "/" });
+    assert(startPage.status === 200 && startPage.body.includes("Start here") && startPage.body.includes("token"), "CLI start page missing");
     const parsed = new URL(url);
     const dash = { port: Number(parsed.port), token: parsed.searchParams.get("token") };
     stream = listen(dash);

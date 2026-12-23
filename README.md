@@ -491,11 +491,19 @@ prompt and into a page in your browser:
 npx mayi-mcp --dashboard --policy policy.yaml -- npx -y @modelcontextprotocol/server-filesystem .
 ```
 
-At startup may-i prints the link:
+Published `mayi-mcp` 1.1.0 does not include `--dashboard`. Until a
+release that does, run this checkout with `node mayi.mjs --dashboard`.
+
+At startup may-i prints a start page and the dashboard link:
 
 ```text
+[CONFIG] dashboard start: http://127.0.0.1:7421/
 [CONFIG] dashboard: http://127.0.0.1:7421/?token=…
 ```
+
+Open the start page if no browser tab appeared. The start page asks
+for the token from the dashboard link. The token is required: anyone
+who has the full link can approve calls. It is new on every start.
 
 The page shows:
 
@@ -515,9 +523,12 @@ Verdicts from the page are logged as `ask→approved(dashboard)`,
 
 With `--dashboard`, every ask goes to the page and nowhere else. The
 client's own prompt and the terminal are not used, so keep the page
-open. may-i opens the link in your browser at startup, and again if a
-call is waiting and no page is open; `--dashboard-no-open` turns that
-off.
+open. Approve and Deny stay on that page. may-i opens the token link
+in your browser at startup, and again if a call is waiting and no page
+is open; `--dashboard-no-open` turns that off. If the tab does not
+open, use the printed start page. The page is laid out for a narrow
+window on this computer. It still listens on 127.0.0.1 only, so a
+phone cannot open another machine's dashboard.
 
 The page listens on 127.0.0.1 only, refuses requests that arrive under
 another hostname, and needs the token in the link, which is new on

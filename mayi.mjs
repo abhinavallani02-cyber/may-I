@@ -96,13 +96,14 @@ Options:
                          --upstream-url. OAuth is not supported.
   --dashboard           Serve a local approval page on 127.0.0.1 and send
                          every ask there instead of to the client or the
-                         terminal. The link, with its access token, is
-                         printed and opened in a browser at startup, and
-                         opened again when a call is waiting and no page
-                         is open.
+                         terminal. A start page and the token link are
+                         printed. The token link is opened in a browser
+                         at startup, and opened again when a call is
+                         waiting and no page is open. If no tab opens,
+                         open the start page and paste the token.
   --dashboard-port <n>  Port for --dashboard. Default 7421, or the next
                          free port after it. 0 picks any free port.
-  --dashboard-no-open   Never open a browser; use the printed link.
+  --dashboard-no-open   Never open a browser; use the printed start page.
   --no-watch            Do not reload the policy file when it changes.
                          By default an edited policy file is reloaded
                          without a restart; a file that fails to load
@@ -1446,8 +1447,9 @@ async function main() {
       console.error(`mayi: could not start the dashboard: ${err && err.code === "EADDRINUSE" ? `port ${port} is in use` : safeErrorText(err)}`);
       process.exit(1);
     }
+    console.error(`[CONFIG] dashboard start: ${dashboard.startUrl}`);
     console.error(`[CONFIG] dashboard: ${dashboard.url}`);
-    console.error("[CONFIG] dashboard: every ask waits there. Anyone with this link can approve calls; it works only on this machine.");
+    console.error("[CONFIG] dashboard: if no tab opened, open the start page and paste the token from the dashboard link. Every ask waits there. Anyone with the full link can approve calls; it works only on this machine.");
   }
 
   if (upstream) {
