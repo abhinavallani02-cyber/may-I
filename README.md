@@ -11,10 +11,12 @@ server. For each call it decides `allow`, `deny`, or `ask` — and `ask`
 pauses to prompt a human before letting the call through, either through
 the client's own UI (MCP elicitation) or, if the client doesn't support
 that, at the terminal running may-i.
-Everything else (initialization, tool listing, responses, notifications)
-passes through unmodified. The goal is that a human can put real limits on
-what an agent is allowed to do without needing to trust the agent, or the
-server, to enforce them itself.
+Everything else that is a single JSON-RPC object (initialization, tool
+listing, responses, notifications) passes through unmodified. A JSON-RPC
+batch is rejected rather than forwarded, so a `tools/call` cannot skip
+policy by riding inside an array. The goal is that a human can put real
+limits on what an agent is allowed to do without needing to trust the
+agent, or the server, to enforce them itself.
 
 ## Status
 
@@ -28,12 +30,14 @@ named type. There is no general condition language yet. It has not had a
 security review. Treat it as a working prototype, not a hardened boundary.
 
 **`ask` verdicts prefer MCP elicitation, with `/dev/tty` as fallback.** If
-the connected client declares the `elicitation` capability at
-`initialize`, may-i sends a real `elicitation/create` request toward it —
-the approval prompt is meant to render in the client's own UI, not a
-terminal. If the client doesn't declare that capability, may-i falls back
-to the original `/dev/tty` prompt, which only appears if a human is
-watching the actual terminal running `mayi.mjs`.
+the connected client declares form elicitation at `initialize` — including
+the backwards-compatible empty `"elicitation": {}` object — may-i sends a
+real `elicitation/create` request toward it. The approval prompt is meant
+to render in the client's own UI, not a terminal. A client that declares
+only URL elicitation is not sent a form prompt. If the client doesn't
+declare form elicitation, may-i falls back to the original `/dev/tty`
+prompt, which only appears if a human is watching the actual terminal
+running `mayi.mjs`.
 
 As of this writing, the elicitation path does not actually work end to
 end with Claude Code's VS Code extension — not because of anything on
@@ -377,6 +381,11 @@ The three actions:
   logging beyond the normal verdict line.
 - **`deny`** — the call never reaches the server. may-i sends a JSON-RPC
   error back to the client on the same request id instead.
+  A JSON-RPC batch is not unpacked: may-i rejects it and does not forward
+  any tool inside it. A JSON `null` or other non-object line is ignored
+  and does not stop the proxy.
+  On stdio, a line that is not valid JSON is not forwarded either; it
+  gets a `-32700` error.
 - **`ask`** — may-i prompts a human and waits up to 30 seconds. With
   elicitation support, the form asks whether to approve and, unless
   session grants are disabled, whether to remember that approval (see
@@ -491,11 +500,19 @@ prompt and into a page in your browser:
 npx mayi-mcp --dashboard --policy policy.yaml -- npx -y @modelcontextprotocol/server-filesystem .
 ```
 
-At startup may-i prints the link:
+Published `mayi-mcp` 1.1.0 does not include `--dashboard`. Until a
+release that does, run this checkout with `node mayi.mjs --dashboard`.
+
+At startup may-i prints a start page and the dashboard link:
 
 ```text
+[CONFIG] dashboard start: http://127.0.0.1:7421/
 [CONFIG] dashboard: http://127.0.0.1:7421/?token=…
 ```
+
+Open the start page if no browser tab appeared. The start page asks
+for the token from the dashboard link. The token is required: anyone
+who has the full link can approve calls. It is new on every start.
 
 The page shows:
 
@@ -513,11 +530,19 @@ structural checks still apply, and `audit.jsonl` is still the record.
 Verdicts from the page are logged as `ask→approved(dashboard)`,
 `ask→denied(dashboard)` and `ask→denied(dashboard-timeout)`.
 
+The header shows the agent's name from the client's `initialize`, when
+the client sends one. If the agent cancels a call that is waiting for
+you, the card goes away, the page says the agent cancelled it, and the
+call is denied and logged as `ask→cancelled(client)`.
+
 With `--dashboard`, every ask goes to the page and nowhere else. The
 client's own prompt and the terminal are not used, so keep the page
-open. may-i opens the link in your browser at startup, and again if a
-call is waiting and no page is open; `--dashboard-no-open` turns that
-off.
+open. Approve and Deny stay on that page. may-i opens the token link
+in your browser at startup, and again if a call is waiting and no page
+is open; `--dashboard-no-open` turns that off. If the tab does not
+open, use the printed start page. The page is laid out for a narrow
+window on this computer. It still listens on 127.0.0.1 only, so a
+phone cannot open another machine's dashboard.
 
 The page listens on 127.0.0.1 only, refuses requests that arrive under
 another hostname, and needs the token in the link, which is new on
