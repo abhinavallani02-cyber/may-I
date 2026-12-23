@@ -20,6 +20,12 @@ How that commit was identified is in the 1.1.0 pull request.
   the link printed at startup. No answer in 30 seconds still denies.
   The page opens in a browser at startup. `--dashboard-port` picks the
   port and `--dashboard-no-open` stops may-i from opening a browser.
+- `--dashboard` also prints a start page at `http://127.0.0.1:<port>/`.
+  Opening that page without a token shows Start here and asks for the
+  token from the printed dashboard link. Use it when the browser tab
+  does not open. The approval page stays on this machine and lays out
+  for a narrow window, with rule names wrapping and Approve and Deny
+  still on the page.
 
 ### Upgrading from 1.1.0
 

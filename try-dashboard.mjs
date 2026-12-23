@@ -22,7 +22,10 @@ let started = false;
 let log = "";
 mayi.stderr.on("data", (d) => {
   log = (log + d).slice(-4000);
-  for (const line of String(d).split("\n")) if (line.startsWith("[CONFIG] dashboard: http")) console.log("\nOpen this if no tab opened:\n  " + line.replace("[CONFIG] dashboard: ", "") + "\n");
+  for (const line of String(d).split("\n")) {
+    if (line.startsWith("[CONFIG] dashboard start: ")) console.log("\nStart here if no tab opened:\n  " + line.replace("[CONFIG] dashboard start: ", "") + "\n");
+    if (line.startsWith("[CONFIG] dashboard: http")) console.log("Then paste this token link on the start page:\n  " + line.replace("[CONFIG] dashboard: ", "") + "\n");
+  }
 });
 mayi.on("exit", (code) => {
   if (started) return;
