@@ -5,6 +5,7 @@
 // timeout is not forwarded to the child.
 
 import { spawn } from "node:child_process";
+import http from "node:http";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -327,6 +328,181 @@ await check("HTTP upstream: null does not crash, batch does not run a denied too
   } finally {
     proc.kill("SIGTERM");
     fixture.close();
+  }
+});
+
+
+await check("stdio: a denied tools/call with trailing garbage is not forwarded", async () => {
+  const proxy = startLoggerProxy();
+  try {
+    await proxy.init();
+    proxy.send(JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "write_blocked", arguments: {} } }) + " x");
+    const answered = await proxy.waitOut((text) => text.includes("-32700"));
+    assert(answered, "no parse error reply\n" + proxy.out());
+    await new Promise((r) => setTimeout(r, 150));
+    assert(!proxy.log().includes("write_blocked"), "child received the malformed line:\n" + proxy.log());
+    proxy.send({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "read_ok", arguments: {} } });
+    assert(await proxy.waitLog((t) => t.includes("read_ok")), "later allow not forwarded");
+  } finally {
+    proxy.stop();
+  }
+});
+
+await check("stdio: a denied tools/call behind a byte-order mark is not forwarded", async () => {
+  const proxy = startLoggerProxy();
+  try {
+    await proxy.init();
+    proxy.send("\uFEFF" + JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "write_blocked", arguments: {} } }));
+    assert(await proxy.waitOut((text) => text.includes("-32700")), "no parse error reply\n" + proxy.out());
+    await new Promise((r) => setTimeout(r, 150));
+    assert(!proxy.log().includes("write_blocked"), "child received the BOM line:\n" + proxy.log());
+  } finally {
+    proxy.stop();
+  }
+});
+
+await check("stdio: blank lines are ignored without an error reply", async () => {
+  const proxy = startLoggerProxy();
+  try {
+    await proxy.init();
+    proxy.send("");
+    proxy.send("   ");
+    await new Promise((r) => setTimeout(r, 150));
+    assert(!proxy.out().includes("-32700"), proxy.out());
+    assert(!proxy.log().includes("\n\n"), "blank line forwarded");
+  } finally {
+    proxy.stop();
+  }
+});
+
+// Dashboard-backed proxy so an ask stays pending long enough to cancel it.
+function startDashProxy() {
+  const log = join(dir, "child-dash-" + Math.random().toString(16).slice(2) + ".log");
+  const audit = join(dir, "audit-dash-" + Math.random().toString(16).slice(2) + ".jsonl");
+  writeFileSync(log, "");
+  const proc = spawn(node, [mayiPath, "--policy", writePolicy(), "--audit", audit, "--no-watch", "--grant-ttl", "0",
+    "--dashboard", "--dashboard-no-open", "--dashboard-port", "0", "--", node, "-e",
+    "const fs=require('fs');let b='';process.stdin.on('data',(c)=>{b+=c;let i;while((i=b.indexOf('\\n'))!==-1){const l=b.slice(0,i);b=b.slice(i+1);fs.appendFileSync(process.env.CHILD_LOG,l+'\\n');try{const m=JSON.parse(l);if(m.id!==undefined&&m.method){process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{},serverInfo:{name:'d',version:'0'}}:{ok:true}})+'\\n')}}catch{}}});setInterval(()=>{},100000);"],
+    { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CHILD_LOG: log } });
+  let out = "";
+  let err = "";
+  proc.stdout.on("data", (d) => (out += d));
+  proc.stderr.on("data", (d) => (err += d));
+  const wait = async (pred, ms = 5000) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      if (await pred()) return true;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return false;
+  };
+  const p = {
+    proc, audit,
+    log: () => readFileSync(log, "utf8"),
+    out: () => out,
+    err: () => err,
+    auditText: () => { try { return readFileSync(audit, "utf8"); } catch { return ""; } },
+    send: (v) => proc.stdin.write((typeof v === "string" ? v : JSON.stringify(v)) + "\n"),
+    wait,
+    waitOut: (pred, ms) => wait(() => pred(out), ms),
+    async dash() {
+      await wait(() => /dashboard: http:\/\/127\.0\.0\.1:\d+\/\?token=/.test(err));
+      const m = err.match(/dashboard: (http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]+)/);
+      const u = new URL(m[1]);
+      return { port: Number(u.port), token: u.searchParams.get("token") };
+    },
+    stop() { proc.kill("SIGTERM"); },
+  };
+  return p;
+}
+
+async function dashState(d) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: "127.0.0.1", port: d.port, path: "/events?token=" + d.token }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        text += chunk;
+        const line = text.split("\n").find((l) => l.startsWith("data: "));
+        if (line && text.includes("\n\n")) {
+          req.destroy();
+          resolve(JSON.parse(line.slice(6)));
+        }
+      });
+    });
+    req.on("error", (err) => { if (err.code !== "ECONNRESET") reject(err); });
+  });
+}
+
+async function dashDecide(d, askId, answer) {
+  const res = await fetch("http://127.0.0.1:" + d.port + "/decide", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-mayi-token": d.token },
+    body: JSON.stringify({ askId, answer }),
+  });
+  return res.status;
+}
+
+await check("dashboard: a client cancel withdraws the waiting ask, denies it, and is not forwarded", async () => {
+  const proxy = startDashProxy();
+  try {
+    const d = await proxy.dash();
+    proxy.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "cancel-test", version: "0" } } });
+    await proxy.wait(() => proxy.log().includes("initialize"));
+    proxy.send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "needs_ask", arguments: {} } });
+    let state;
+    assert(await proxy.wait(async () => { state = await dashState(d); return state.pending.length === 1; }), "ask did not reach the dashboard\n" + proxy.err());
+    assert(state.info.client === "cancel-test", "client name missing: " + JSON.stringify(state.info));
+    const askId = state.pending[0].askId;
+    proxy.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 7 } });
+    assert(await proxy.waitOut((t) => t.includes('"id":7')), "cancelled call got no reply\n" + proxy.out());
+    state = await dashState(d);
+    assert(state.pending.length === 0, "cancelled ask still on the dashboard");
+    const status = await dashDecide(d, askId, "approve");
+    assert(status === 409, "approving a cancelled ask returned " + status);
+    await new Promise((r) => setTimeout(r, 200));
+    assert(!proxy.log().includes("needs_ask"), "cancelled call was forwarded:\n" + proxy.log());
+    assert(!proxy.log().includes("notifications/cancelled"), "cancel for an unseen call was forwarded:\n" + proxy.log());
+    const reply = proxy.out().split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 7);
+    assert(reply && reply.error, JSON.stringify(reply));
+    assert(proxy.auditText().includes("ask\u2192cancelled(client)"), proxy.auditText());
+  } finally {
+    proxy.stop();
+  }
+});
+
+await check("dashboard: a second request reusing a waiting call's id is refused", async () => {
+  const proxy = startDashProxy();
+  try {
+    const d = await proxy.dash();
+    proxy.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "dup", version: "0" } } });
+    await proxy.wait(() => proxy.log().includes("initialize"));
+    proxy.send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "needs_ask", arguments: {} } });
+    let state;
+    assert(await proxy.wait(async () => { state = await dashState(d); return state.pending.length === 1; }), "ask did not reach the dashboard");
+    proxy.send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "read_ok", arguments: {} } });
+    assert(await proxy.waitOut((t) => t.includes("already in use")), "duplicate id was not refused\n" + proxy.out());
+    await new Promise((r) => setTimeout(r, 150));
+    assert(!proxy.log().includes("read_ok"), "duplicate ran:\n" + proxy.log());
+    assert(await dashDecide(d, state.pending[0].askId, "approve") === 204, "approve failed");
+    assert(await proxy.wait(() => proxy.log().includes("needs_ask")), "approved call not forwarded");
+  } finally {
+    proxy.stop();
+  }
+});
+
+await check("dashboard: cancelling a call that was already forwarded is relayed to the server", async () => {
+  const proxy = startDashProxy();
+  try {
+    await proxy.dash();
+    proxy.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "relay", version: "0" } } });
+    await proxy.wait(() => proxy.log().includes("initialize"));
+    proxy.send({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "read_ok", arguments: {} } });
+    assert(await proxy.waitOut((t) => t.includes('"id":8')), "allow not answered");
+    proxy.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 8 } });
+    assert(await proxy.wait(() => proxy.log().includes("notifications/cancelled")), "cancel of a finished call was swallowed:\n" + proxy.log());
+  } finally {
+    proxy.stop();
   }
 });
 

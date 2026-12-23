@@ -384,6 +384,8 @@ The three actions:
   A JSON-RPC batch is not unpacked: may-i rejects it and does not forward
   any tool inside it. A JSON `null` or other non-object line is ignored
   and does not stop the proxy.
+  On stdio, a line that is not valid JSON is not forwarded either; it
+  gets a `-32700` error.
 - **`ask`** — may-i prompts a human and waits up to 30 seconds. With
   elicitation support, the form asks whether to approve and, unless
   session grants are disabled, whether to remember that approval (see
@@ -527,6 +529,11 @@ What stays the same: no answer within 30 seconds denies, a rule's
 structural checks still apply, and `audit.jsonl` is still the record.
 Verdicts from the page are logged as `ask→approved(dashboard)`,
 `ask→denied(dashboard)` and `ask→denied(dashboard-timeout)`.
+
+The header shows the agent's name from the client's `initialize`, when
+the client sends one. If the agent cancels a call that is waiting for
+you, the card goes away, the page says the agent cancelled it, and the
+call is denied and logged as `ask→cancelled(client)`.
 
 With `--dashboard`, every ask goes to the page and nowhere else. The
 client's own prompt and the terminal are not used, so keep the page

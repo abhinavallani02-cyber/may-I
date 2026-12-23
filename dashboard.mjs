@@ -87,10 +87,12 @@ export async function startDashboard({
     for (const client of clients) client.write(frame);
   }
 
+  let client = null;
+
   function snapshot() {
     return {
       type: "state",
-      info,
+      info: { ...info, client },
       now: now(),
       pending: Array.from(pending.values(), (entry) => entry.view),
       events,
@@ -232,7 +234,7 @@ export async function startDashboard({
     // Resolves with { outcome, remember }. Only a click on an approve
     // button approves: the timeout, a closed dashboard, and any other
     // answer deny.
-    ask(callId, tool, args, { timeoutMs, canRemember = false, rule = null } = {}) {
+    ask(callId, tool, args, { timeoutMs, canRemember = false, rule = null, onPending = null } = {}) {
       return new Promise((resolve) => {
         const askId = `${++askCounter}-${randomBytes(6).toString("hex")}`;
         let argsText;
@@ -264,6 +266,11 @@ export async function startDashboard({
         }
         pending.set(askId, { view, settle });
         send({ type: "ask", ask: view, now: now() });
+        // Lets the proxy withdraw the prompt when the client cancels the
+        // call. Settles as a deny and tells open pages to drop the card.
+        if (typeof onPending === "function") {
+          onPending(() => settle({ outcome: "denied(dashboard-cancelled)", remember: false }));
+        }
         // Nobody is looking: bring the page up. At most once every 10s,
         // so a burst of asks opens one tab.
         if (clients.size === 0 && open && now() - lastOpenAt > 10000) {
@@ -271,6 +278,12 @@ export async function startDashboard({
           open(url);
         }
       });
+    },
+
+    // The MCP client's name from initialize. Display only.
+    setClient(name) {
+      client = typeof name === "string" && name ? name : null;
+      send({ type: "client", client });
     },
 
     record(entry) {
@@ -370,6 +383,12 @@ details pre{margin-top:8px}
 .rules .row{grid-template-columns:auto minmax(0,1fr) auto}
 .rules .i{color:var(--mut);font-variant-numeric:tabular-nums}
 .note{color:var(--mut);font-size:13px;margin-top:12px}
+@media (min-width:981px){.recent{display:none !important}}
+.recent{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+.recent h3{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--mut)}
+.recent .row{padding:5px 4px}
+.acts .hint{display:none}
+.gone{margin:0 0 12px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);color:var(--mut);font-size:13px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:640px){
   .ask .left{margin-left:0;width:100%}
@@ -380,6 +399,18 @@ details pre{margin-top:8px}
   .rules .row{grid-template-columns:auto minmax(0,1fr)}
   .rules .tag{grid-column:2;justify-self:start}
   .pill{white-space:normal}
+  header .pill#target{display:none}
+  section{padding:14px 12px 12px}
+  .ask{padding:14px 12px 12px}
+  pre{max-height:220px}
+  .btn{min-height:48px;font-size:15px}
+  /* Keep the decision buttons reachable while a long argument list scrolls. */
+  .acts{position:sticky;bottom:0;z-index:2;margin:10px -12px -12px;padding:10px 12px calc(12px + env(safe-area-inset-bottom));
+    background:linear-gradient(rgba(12,12,18,0),rgba(12,12,18,.96) 22%);border-radius:0 0 18px 18px}
+}
+@media (max-width:420px){
+  header{gap:8px}
+  .brand span{display:none}
 }
 @media (prefers-reduced-motion:reduce){.ask{animation:none}.btn{transition:none}}
 </style>
@@ -389,6 +420,7 @@ details pre{margin-top:8px}
   <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5" fill="none" stroke="#fff" stroke-width="1.4"/><path d="M20 8.5 24.5 13 20 17.5 15.5 13z" fill="#fff"/><path d="M15.5 20h9v11h-9z" fill="#fff"/><path d="M11 31.5 15.5 24v7.5zM29 31.5 24.5 24v7.5z" fill="#fff"/></svg>
   <div class="brand"><b>may-i</b><span>Approval dashboard</span></div>
   <div class="grow"></div>
+  <span class="pill" id="client" hidden></span>
   <span class="pill" id="target" hidden></span>
   <span class="pill" id="conn" role="status"><i></i><span>connecting</span></span>
 </header>
@@ -397,6 +429,7 @@ details pre{margin-top:8px}
     <section class="glass" id="sec-pending" aria-labelledby="h-pending">
       <h2 id="h-pending">Waiting for you <span class="n" id="n-pending">0</span></h2>
       <div id="pending" aria-live="polite"></div>
+      <div class="recent" id="recent" hidden></div>
     </section>
     <section class="glass rules" id="sec-rules" aria-labelledby="h-rules">
       <h2 id="h-rules">Rules in use <span class="n" id="n-rules">0</span></h2>
@@ -419,13 +452,23 @@ details pre{margin-top:8px}
 </main>
 <script>
 "use strict";
-const token = new URLSearchParams(location.search).get("token");
+let token = new URLSearchParams(location.search).get("token");
+try {
+  if (token) {
+    sessionStorage.setItem("mayi-dashboard-token", token);
+    history.replaceState(null, "", location.pathname);
+  } else {
+    token = sessionStorage.getItem("mayi-dashboard-token");
+  }
+} catch {}
+if (!token) location.replace("/");
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 const asks = new Map();
 let events = [];
 let skew = 0;
 let connected = false;
+let clientLabel = null;
 
 function kind(verdict) {
   if (verdict === "allow") return "allow";
@@ -433,6 +476,23 @@ function kind(verdict) {
   if (verdict.startsWith("ask")) return /approved|granted/.test(verdict) ? "ask-yes" : "ask-no";
   return "deny";
 }
+function verdictText(verdict) {
+  const v = String(verdict);
+  if (v === "allow") return "allowed";
+  if (v.startsWith("deny")) return v.includes("blocked-allow") ? "denied (blocked allow)" : "denied";
+  if (v.startsWith("ask")) {
+    const rest = v.slice(4);
+    if (rest.startsWith("granted")) return "allowed, remembered";
+    if (rest.includes("approved")) return rest.includes("dashboard") ? "approved by you" : "approved";
+    if (rest.includes("cancelled(client)")) return "cancelled by the agent";
+    if (rest.includes("timeout")) return "denied, no answer in time";
+    if (rest.includes("cancelled")) return "denied, prompt cancelled";
+    if (rest.includes("closed")) return "denied, dashboard closed";
+    return "denied after asking";
+  }
+  return v;
+}
+
 function tone(verdict) { const k = kind(verdict); return k === "allow" || k === "ask-yes" ? "c-allow" : "c-deny"; }
 
 function renderPreview(pre, ask) {
@@ -449,11 +509,16 @@ function decide(askId, answer) {
   if (!entry || entry.sent) return;
   entry.sent = true;
   entry.node.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  const clicked = entry.node.querySelector('[data-answer="' + answer + '"]');
+  if (clicked) clicked.textContent = answer === "deny" ? "Denying…" : "Approving…";
   fetch("/decide", { method: "POST", headers: { "content-type": "application/json", "x-mayi-token": token }, body: JSON.stringify({ askId, answer }) })
     .then((res) => { if (!res.ok && res.status !== 409) throw new Error(String(res.status)); })
     .catch(() => {
       entry.sent = false;
-      entry.node.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+      entry.node.querySelectorAll("button").forEach((b) => {
+        b.disabled = !connected;
+        b.textContent = b.dataset.answer === "approve" ? "Approve" : b.dataset.answer === "remember" ? "Approve + remember" : "Deny";
+      });
       entry.node.querySelector(".meta").textContent = "Could not reach may-i. The call is still waiting; try again.";
     });
 }
@@ -478,15 +543,18 @@ function addAsk(ask) {
   }
   const acts = el("div", "acts");
   const ok = el("button", "btn ok", "Approve");
+  ok.dataset.answer = "approve";
   ok.onclick = () => decide(ask.askId, "approve");
   acts.append(ok);
   if (ask.canRemember) {
     const rem = el("button", "btn", "Approve + remember");
+    rem.dataset.answer = "remember";
     rem.title = "Approve, and stop asking for this tool under this rule for the rest of the session";
     rem.onclick = () => decide(ask.askId, "remember");
     acts.append(rem);
   }
   const no = el("button", "btn no", "Deny");
+  no.dataset.answer = "deny";
   no.onclick = () => decide(ask.askId, "deny");
   acts.append(no);
   node.append(acts);
@@ -494,14 +562,23 @@ function addAsk(ask) {
   $("pending").append(node);
   renderPending();
   if (document.hidden && "Notification" in window && Notification.permission === "granted") {
-    try { new Notification("may-i: approve " + ask.tool + "?", { tag: ask.askId }); } catch {}
+    try { new Notification("may-i: approve " + ask.tool + "?", { tag: ask.askId, body: clientLabel ? "Asked by " + clientLabel : undefined }); } catch {}
   }
 }
 
-function removeAsk(askId) {
+function removeAsk(askId, outcome) {
   const entry = asks.get(askId);
   if (!entry) return;
-  entry.node.remove();
+  if (outcome === "denied(dashboard-cancelled)" || outcome === "denied(dashboard-timeout)") {
+    const note = el("div", "gone", (outcome === "denied(dashboard-cancelled)"
+      ? "The agent cancelled "
+      : "No answer in time, so may-i denied ") + entry.ask.tool + ".");
+    note.setAttribute("role", "status");
+    entry.node.replaceWith(note);
+    setTimeout(() => note.remove(), 8000);
+  } else {
+    entry.node.remove();
+  }
   asks.delete(askId);
   renderPending();
 }
@@ -543,7 +620,9 @@ function renderFeed() {
     time.dateTime = e.timestamp;
     const tool = el("span", "t", e.tool);
     tool.title = e.tool;
-    row.append(time, tool, el("span", "tag " + tone(e.verdict), e.verdict));
+    const tag = el("span", "tag " + tone(e.verdict), verdictText(e.verdict));
+    tag.title = e.verdict;
+    row.append(time, tool, tag);
     feed.append(row);
   }
   if (events.length === 0) {
@@ -552,9 +631,40 @@ function renderFeed() {
     feed.append(empty);
   }
   $("n-feed").textContent = events.length;
+  renderRecent();
   $("s-allow").textContent = allow;
   $("s-deny").textContent = deny;
   $("s-ask").textContent = asked;
+}
+
+// On a narrow screen the Decisions list sits below the waiting calls,
+// so the last few outcomes are repeated right under them.
+function renderRecent() {
+  const box = $("recent");
+  box.textContent = "";
+  const last = events.slice(-3).reverse();
+  box.hidden = last.length === 0;
+  if (last.length === 0) return;
+  box.append(el("h3", "", "Latest decisions"));
+  for (const e of last) {
+    const row = el("div", "row");
+    const time = el("time", "", new Date(e.timestamp).toLocaleTimeString([], { hour12: false }));
+    const tag = el("span", "tag " + tone(e.verdict), verdictText(e.verdict));
+    tag.title = e.verdict;
+    row.append(time, el("span", "t", e.tool), tag);
+    box.append(row);
+  }
+}
+
+function setClient(name) {
+  clientLabel = name || null;
+  const pill = $("client");
+  pill.hidden = !name;
+  pill.textContent = "";
+  if (name) {
+    pill.append(document.createTextNode("agent "), el("b", "", name));
+    pill.title = name;
+  }
 }
 
 function renderRules(rules) {
@@ -573,6 +683,9 @@ function renderRules(rules) {
 
 function setConn(up) {
   connected = up;
+  for (const entry of asks.values()) {
+    if (!entry.sent) entry.node.querySelectorAll("button").forEach((b) => { b.disabled = !up; });
+  }
   const pill = $("conn");
   pill.className = "pill " + (up ? "live" : "down");
   pill.lastElementChild.textContent = up ? "live" : "may-i is not running";
@@ -596,6 +709,7 @@ function connect() {
       renderFeed();
       renderRules(data.rules);
       renderPending();
+      setClient(data.info && data.info.client);
       const target = $("target");
       if (data.info && data.info.target) {
         target.hidden = false;
@@ -605,9 +719,10 @@ function connect() {
       }
       $("feed-note").textContent = "Last 200 decisions since may-i started. The full record is " + ((data.info && data.info.audit) || "the audit file") + ".";
     } else if (data.type === "ask") addAsk(data.ask);
-    else if (data.type === "resolved") removeAsk(data.askId);
+    else if (data.type === "resolved") removeAsk(data.askId, data.outcome);
     else if (data.type === "event") { events.push(data.entry); if (events.length > 200) events.shift(); renderFeed(); }
     else if (data.type === "rules") renderRules(data.rules);
+    else if (data.type === "client") setClient(data.client);
   };
 }
 
@@ -644,7 +759,10 @@ input{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--lin
 button{width:100%;margin-top:14px;padding:12px 16px;border:0;border-radius:12px;background:var(--allow);color:#00140e;font:inherit;font-weight:700;min-height:46px;cursor:pointer}
 button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .err{color:#ff5c6c;margin-top:12px}
-code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;color:var(--fg)}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;color:var(--fg);overflow-wrap:anywhere}
+.steps{margin:4px 0 6px;padding-left:22px;color:var(--mut)}
+.steps li{margin:0 0 8px}
+.steps b{color:var(--fg)}
 </style>
 </head>
 <body>
@@ -653,7 +771,12 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;color:var
   <p>This is the local approval page for may-i. It only works on this computer.</p>
   <div class="card">
     <p>may-i tries to open the dashboard in a browser. If that did not happen, stay on this page and open the dashboard from here.</p>
-    <p>The dashboard needs the token from the link may-i printed when it started. The token is the text after <code>token=</code>. Anyone who has that link can approve tool calls, so keep it on this machine. The token is new every time may-i starts.</p>
+    <ol class="steps">
+      <li>Find the lines may-i printed in the terminal where it started:<br><code>[CONFIG] dashboard: http://127.0.0.1:…/?token=…</code></li>
+      <li>Copy that whole link, or just the token after <code>token=</code>.</li>
+      <li>Paste it below and choose <b>Open dashboard</b>.</li>
+    </ol>
+    <p>Anyone who has the full link can approve tool calls, so keep it on this machine. The token is new every time may-i starts.</p>
     <form id="open" action="/" method="get">
       <label for="token">Token or full dashboard link</label>
       <input id="token" name="token" autocomplete="off" spellcheck="false" inputmode="text" placeholder="Paste the token or the printed link">
@@ -665,7 +788,18 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;color:var
 <script>
 "use strict";
 const params = new URLSearchParams(location.search);
-if (params.get("token")) document.getElementById("err").hidden = false;
+if (params.get("token")) {
+  document.getElementById("err").hidden = false;
+  // A token in the address that was not accepted is from an earlier start.
+  try { sessionStorage.removeItem("mayi-dashboard-token"); } catch {}
+} else {
+  // The dashboard page keeps its token in this tab and drops it from the
+  // address bar, so a reload lands here. Go back with the saved token.
+  try {
+    const saved = sessionStorage.getItem("mayi-dashboard-token");
+    if (saved) location.replace("/?token=" + encodeURIComponent(saved));
+  } catch {}
+}
 document.getElementById("open").addEventListener("submit", (event) => {
   const input = document.getElementById("token");
   let raw = input.value.trim();

@@ -20,6 +20,13 @@ How that commit was identified is in the 1.1.0 pull request.
   the link printed at startup. No answer in 30 seconds still denies.
   The page opens in a browser at startup. `--dashboard-port` picks the
   port and `--dashboard-no-open` stops may-i from opening a browser.
+- The dashboard shows which agent is asking (the client's name from
+  `initialize`), writes verdicts in plain words, and on a narrow screen
+  repeats the latest decisions under the waiting calls and keeps the
+  Approve and Deny buttons in view while a long argument list scrolls.
+  The token is taken out of the address bar after the page opens; a
+  reload in the same tab still works. When the agent cancels a waiting
+  call, the card says so.
 - `--dashboard` also prints a start page at `http://127.0.0.1:<port>/`.
   Opening that page without a token shows Start here and asks for the
   token from the printed dashboard link. Use it when the browser tab
@@ -71,6 +78,18 @@ How that commit was identified is in the 1.1.0 pull request.
 - After an elicitation timeout, a late reply with that elicitation id is
   consumed and not forwarded to the server. The timed-out call stays
   denied.
+- On stdio, a line that is not valid JSON is no longer forwarded. A
+  denied `tools/call` with trailing garbage, or with a leading
+  byte-order mark, could reach a lenient server and run. Such a line now
+  gets a `-32700` error. Blank lines are ignored.
+- When the client cancels a `tools/call` that is still waiting for
+  approval, the ask is withdrawn and denied, logged as
+  `ask→cancelled(client)`, and the cancel is not sent to the server,
+  which never saw the call. A later approval cannot run it.
+- A `tools/call` that reuses the id of a call that has not finished is
+  refused with `-32600`, so two answers cannot share one id.
+- A denied `tools/call` sent as a notification (no id) no longer gets an
+  error reply, since notifications have no response.
 
 ## [1.1.0] - 2026-09-30
 

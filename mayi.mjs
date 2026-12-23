@@ -475,7 +475,16 @@ let askTimeoutMs = DEFAULT_ASK_TIMEOUT_MS;
 // before the client has said it can handle one.
 let elicitationSupport = { form: false, url: false };
 
+// The client's own name from initialize, shown on the dashboard so the
+// person approving knows which agent is asking. Display only.
+let clientName = null;
+
 function inspectInitialize(msg) {
+  const name = msg.params?.clientInfo?.name;
+  if (typeof name === "string" && name.trim()) {
+    clientName = name.trim().slice(0, 80);
+    if (dashboard && typeof dashboard.setClient === "function") dashboard.setClient(clientName);
+  }
   const capabilities = msg.params?.capabilities?.elicitation;
   // MCP: a declared elicitation capability of {} is form mode. URL mode
   // counts only when the client names it. may-i can send form prompts
@@ -512,6 +521,70 @@ function batchErrorReplies(batch) {
   if (replies.length === 0) replies.push({ jsonrpc: "2.0", id: null, error: BATCH_REJECTED });
   return replies;
 }
+
+// A line that is not valid JSON is not a message any MCP peer should
+// act on. Forwarding it on stdio let a denied tools/call with trailing
+// garbage (or a leading byte-order mark) reach a lenient server, which
+// parsed the JSON part and ran the tool with no verdict and no audit.
+const PARSE_ERROR = { jsonrpc: "2.0", id: null, error: { code: -32700, message: "mayi: line is not valid JSON" } };
+
+// Calls the client sent that may-i has not finished answering: still
+// being checked or waiting on a person ("waiting"), or forwarded to the
+// server and not yet answered ("forwarded"). Used to notice a client
+// cancelling a call that is waiting for approval, and to refuse a
+// second request that reuses an id still in flight.
+const openCalls = new Map(); // JSON key of id -> { id, state, cancelled, abort }
+
+function idKey(id) {
+  if (typeof id === "string") return "s:" + id;
+  if (typeof id === "number") return "n:" + id;
+  return null;
+}
+
+function openCall(id) {
+  const key = idKey(id);
+  if (key === null) return null;
+  const entry = { id, state: "waiting", cancelled: false, abort: null };
+  openCalls.set(key, entry);
+  return entry;
+}
+
+function closeCall(entry) {
+  if (!entry) return;
+  const key = idKey(entry.id);
+  if (openCalls.get(key) === entry) openCalls.delete(key);
+}
+
+// The server answered a forwarded call. Its id can be used again.
+function noteServerAnswer(msg) {
+  if (!isJsonRpcObject(msg) || msg.method !== undefined) return;
+  const key = idKey(msg.id);
+  if (key === null) return;
+  const entry = openCalls.get(key);
+  if (entry && entry.state === "forwarded") openCalls.delete(key);
+}
+
+function idInFlight(id) {
+  const key = idKey(id);
+  return key !== null && openCalls.has(key);
+}
+
+// notifications/cancelled from the client. Returns true when may-i
+// consumed it: the call was still waiting on policy or a person, so the
+// server never saw it and must not see the cancel either. The waiting
+// ask is denied. A cancel for a call already forwarded is relayed.
+function handleClientCancel(msg) {
+  if (msg.method !== "notifications/cancelled") return false;
+  const key = idKey(msg.params?.requestId);
+  const entry = key === null ? undefined : openCalls.get(key);
+  if (!entry || entry.state !== "waiting") return false;
+  entry.cancelled = true;
+  console.error("[ASK] id=" + entry.id + " cancelled by the client while waiting, denying");
+  if (entry.abort) entry.abort();
+  return true;
+}
+
+const DUPLICATE_ID = { code: -32600, message: "mayi: request id is already in use by a call that has not finished" };
 
 // may-i's own outstanding requests toward the client -- elicitation/create
 // calls it originated itself, as opposed to the client's or server's
@@ -562,7 +635,7 @@ function nextElicitId() {
 // callId is the client's tools/call id, used only if a too-fast
 // non-accept has to fall back to askHuman. The elicitation's own id
 // stays in the mayi-elicit-N space.
-function askViaElicitation(callId, name, args) {
+function askViaElicitation(callId, name, args, open = null) {
   const id = nextElicitId();
   return new Promise((resolve) => {
     let settled = false;
@@ -577,6 +650,13 @@ function askViaElicitation(callId, name, args) {
     // Stamp the send with a monotonic clock at dispatch, before the
     // bytes go out, so the reply's elapsed time can't start late.
     const sentAt = monotonicNow();
+    if (open) {
+      open.abort = () => {
+        const pending = pendingElicitations.get(id);
+        if (pending) pending.resolve({ outcome: "cancelled(client)", remember: false });
+      };
+      if (open.cancelled) open.abort();
+    }
     pendingElicitations.set(id, {
       sentAt,
       resolve(result) {
@@ -771,7 +851,7 @@ function classifyTtyAnswer(answer) {
 // correctly reading answers. Both are opened lazily and closed in
 // finish(), same as the read side alone was before -- this doubles the
 // fds involved but not the duration either is held open for.
-function promptOnce(id, name, args) {
+function promptOnce(id, name, args, open = null) {
   // Test hook: same classifier as the real prompt, without opening
   // /dev/tty. An explicit `a` is the only tty answer that remembers.
   if (ttyAnswerOverride !== null && ttyAnswerOverride !== undefined) {
@@ -785,6 +865,10 @@ function promptOnce(id, name, args) {
     let settled = false;
     let ttyIn, ttyOut, rl;
     let inReady = false, outReady = false;
+    if (open) {
+      open.abort = () => finish("denied");
+      if (open.cancelled) queueMicrotask(() => finish("denied"));
+    }
 
     function finish(outcome) {
       if (settled) return;
@@ -842,7 +926,7 @@ function promptOnce(id, name, args) {
 // awaited per line, so other allow/deny decisions and server traffic
 // keep flowing while a prompt (or several, queued) is pending.
 let askQueue = Promise.resolve();
-function askHuman(id, name, args) {
+function askHuman(id, name, args, open = null) {
   if (askHumanOverride) return askHumanOverride(id, name, args);
   const result = askQueue.then(() => promptOnce(id, name, args));
   askQueue = result.catch(() => {}); // keep the chain alive even if a link ever rejects
@@ -871,12 +955,13 @@ let child = null;
 // failure can record a different verdict than a completed allow.
 // Only the exact approval string approves. A page that goes away, an
 // answer in a shape may-i does not expect, or a rejection all deny.
-async function askViaDashboard(id, name, args, matchedRule, blockedAllow) {
+async function askViaDashboard(id, name, args, matchedRule, blockedAllow, open = null) {
   console.error(`[ASK] id=${id} tool=${name} waiting on the dashboard: ${dashboard.url}`);
   let result;
   try {
     result = await dashboard.ask(id, name, redactValue(args, secretValues), {
       timeoutMs: askTimeoutMs,
+      onPending: open ? (cancel) => { open.abort = cancel; if (open.cancelled) cancel(); } : null,
       canRemember: grantsEnabled() && !blockedAllow,
       rule: matchedRule,
     });
@@ -896,7 +981,7 @@ function dashboardRules() {
   return compiledRules.map((rule) => ({ label: ruleLabel(rule), action: rule.action }));
 }
 
-async function adjudicateToolCall(id, name, args) {
+async function adjudicateToolCall(id, name, args, open = null) {
   let { action, matchedRule, blockedAllow, rule } = decide(name, args);
   // decide() skips allows after a structural block. If that invariant
   // ever slipped, do not forward: an allow that was blocked is a deny.
@@ -927,13 +1012,16 @@ async function adjudicateToolCall(id, name, args) {
       // flag: the creating call is still an approval, and only later
       // calls log ask→granted(session).
       const { outcome, remember } = dashboard
-        ? await askViaDashboard(id, name, args, matchedRule, blockedAllow)
+        ? await askViaDashboard(id, name, args, matchedRule, blockedAllow, open)
         : elicitationSupport.form
-          ? await askViaElicitation(id, name, args)
-          : outcomeFromHuman(await askHuman(id, name, args), { fallback: false });
-      const approved = outcome === "approved" || outcome === "approved(tty-fallback)" || outcome === "approved(dashboard)";
+          ? await askViaElicitation(id, name, args, open)
+          : outcomeFromHuman(await askHuman(id, name, args, open), { fallback: false });
+      let approved = outcome === "approved" || outcome === "approved(tty-fallback)" || outcome === "approved(dashboard)";
+      // The client withdrew the request while it waited. Even an approval
+      // that raced the cancel does not run it.
+      if (open && open.cancelled) approved = false;
       decision = approved ? "allow" : "deny";
-      verdictLabel = `ask→${outcome}`;
+      verdictLabel = open && open.cancelled ? `ask→cancelled(client)` : `ask→${outcome}`;
       if (approved && remember && !blockedAllow) rememberSessionGrant(name, rule, matchedRule);
     }
   }
@@ -946,7 +1034,11 @@ async function handleClientLine(line) {
   try {
     msg = JSON.parse(line);
   } catch {
-    child.stdin.write(line + "\n"); // not JSON -- not ours to inspect, pass through
+    // Not JSON. Never forwarded: a lenient server could still read a
+    // tools/call out of it (trailing garbage, a byte-order mark).
+    if (line.trim() === "") return;
+    console.error("mayi: rejecting a line from the client that is not valid JSON");
+    process.stdout.write(JSON.stringify(PARSE_ERROR) + "\n");
     return;
   }
 
@@ -979,29 +1071,46 @@ async function handleClientLine(line) {
     return; // consumed -- not the server's traffic, never forwarded
   }
 
+  if (handleClientCancel(msg)) return;
+
   if (msg.method !== "tools/call") {
     child.stdin.write(line + "\n");
     return;
   }
 
+  if (idInFlight(msg.id)) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: DUPLICATE_ID }) + "\n");
+    return;
+  }
+  const open = openCall(msg.id);
+
   const { name, arguments: args } = msg.params ?? {};
   console.error(`[INSPECT] id=${msg.id} tool=${name} args=${JSON.stringify(args)}`);
 
-  const { decision, verdictLabel, matchedRule } = await adjudicateToolCall(msg.id, name, args);
+  let { decision, verdictLabel, matchedRule } = await adjudicateToolCall(msg.id, name, args, open);
+  if (open) open.abort = null;
+  const forward = !(decision === "deny" || (open && open.cancelled));
+  if (open && open.cancelled && decision !== "deny" && verdictLabel.indexOf("cancelled(client)") === -1) {
+    // Cancelled after the decision but before forwarding.
+    verdictLabel = "ask→cancelled(client)";
+  }
 
   console.error(`[VERDICT] id=${msg.id} tool=${name} decision=${verdictLabel}`);
   appendAudit(msg.id, name, verdictLabel, args);
 
-  if (decision === "deny") {
+  if (!forward) {
     const errorResponse = {
       jsonrpc: "2.0",
       id: msg.id,
       error: { code: -32602, message: `Blocked by policy: ${matchedRule}` },
     };
-    process.stdout.write(JSON.stringify(errorResponse) + "\n");
+    closeCall(open);
+    // A notification has no id and gets no response.
+    if (msg.id !== undefined && msg.id !== null) process.stdout.write(JSON.stringify(errorResponse) + "\n");
     return; // never forwarded to the server
   }
 
+  if (open) open.state = "forwarded";
   child.stdin.write(line + "\n");
 }
 
@@ -1211,6 +1320,8 @@ async function runUpstream(upstream, http) {
       return;
     }
 
+    if (handleClientCancel(msg)) return;
+
     // Notifications have no result. Do not answer them with a success.
     if (msg.id === undefined || msg.id === null) return;
 
@@ -1237,13 +1348,21 @@ async function runUpstream(upstream, http) {
       return;
     }
 
+    if (idInFlight(msg.id)) {
+      writeClient({ jsonrpc: "2.0", id: msg.id, error: DUPLICATE_ID });
+      return;
+    }
+    const open = openCall(msg.id);
+
     const { name, arguments: args } = msg.params ?? {};
     console.error(`[INSPECT] id=${msg.id} tool=${name} args=${redactString(JSON.stringify(args), secretValues)}`);
 
-    const { decision, verdictLabel, matchedRule } = await adjudicateToolCall(msg.id, name, args);
-    if (decision === "deny") {
+    let { decision, verdictLabel, matchedRule } = await adjudicateToolCall(msg.id, name, args, open);
+    if (open) open.abort = null;
+    if (decision === "deny" || (open && open.cancelled)) {
       console.error(`[VERDICT] id=${msg.id} tool=${name} decision=${verdictLabel}`);
       appendAudit(msg.id, name, verdictLabel, args);
+      closeCall(open);
       writeClient({
         jsonrpc: "2.0",
         id: msg.id,
@@ -1252,16 +1371,19 @@ async function runUpstream(upstream, http) {
       return;
     }
 
+    if (open) open.state = "forwarded";
     try {
       const result = await session.callTool(name, args ?? {});
       console.error(`[VERDICT] id=${msg.id} tool=${name} decision=${verdictLabel}`);
       appendAudit(msg.id, name, verdictLabel, args);
+      closeCall(open);
       writeClient({ jsonrpc: "2.0", id: msg.id, result });
     } catch (err) {
       // Policy said allow (or a human approved) but the upstream did
       // not return a result. That is not an allow.
       const label = annotateVerdict(verdictLabel, "upstream-error");
       console.error(`[VERDICT] id=${msg.id} tool=${name} decision=${label}`);
+      closeCall(open);
       appendAudit(msg.id, name, label, args);
       writeClient({
         jsonrpc: "2.0",
@@ -1540,6 +1662,11 @@ async function main() {
     while ((newlineIndex = stdoutBuffer.indexOf("\n")) !== -1) {
       const line = stdoutBuffer.slice(0, newlineIndex);
       stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+      try {
+        noteServerAnswer(JSON.parse(line));
+      } catch {
+        // Not JSON. Relayed unchanged below.
+      }
       process.stdout.write(line + "\n");
     }
   });
@@ -1593,6 +1720,7 @@ export function configureForTest({
 }) {
   dashboard = dashboardForTest;
   askTimeoutMs = askTimeout;
+  openCalls.clear();
   policy = { rules };
   const places = Array.isArray(rulePlaces) ? rulePlaces : [];
   compileRules(rules.map((rule, index) => ({
